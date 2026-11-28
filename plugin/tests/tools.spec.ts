@@ -561,9 +561,10 @@ test('trims a displayed label', () => assert.equal(label('  alert  '), 'alert'))
   await expect(evidence()).rejects.toThrow(/HEAD/i)
 }, 45_000) // Repeated native Git checks and a runtime restart exceeded 20 s on Windows CI.
 
-it('reads configured GitHub Actions evidence for a ticket at its complete commit SHA', async () => {
+it('reads configured GitHub Actions evidence and artifact references for a ticket at its complete commit SHA', async () => {
   const { ticket } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
   const sha = 'a'.repeat(40)
+  const branch = ticket.execution!.ownership!.identity.branch
   const git = checkouts({ [ticket.execution!.directory]: { sha } })
   const settings = h.runtime.store.settings()
   expect(await h.api('PUT', 'settings/source:github', {
@@ -571,16 +572,25 @@ it('reads configured GitHub Actions evidence for a ticket at its complete commit
     revision: h.runtime.store.blockRevision('source:github') })).toMatchObject({ status: 200 })
   expect(JSON.parse((await read('settings/source:github') as { text: string }).text).value.config.requiredChecks).toEqual([{ id: 'build', workflowId: '4' }])
   const gh = vi.spyOn(Commands.prototype, 'gh')
-    .mockResolvedValueOnce({ total_count: 1, workflow_runs: [
-      { id: 21, workflow_id: 4, run_number: 1, head_sha: sha, run_attempt: 1, status: 'completed', conclusion: 'success', html_url: 'https://github.com/acme/widgets/actions/runs/21' },
+    .mockResolvedValueOnce({ total_count: 2, workflow_runs: [
+      { id: 21, workflow_id: 4, run_number: 1, head_sha: sha, run_attempt: 1, status: 'completed', conclusion: 'success',
+        html_url: 'https://github.com/acme/widgets/actions/runs/21', event: 'push', head_branch: branch },
+      { id: 22, workflow_id: 4, run_number: 2, head_sha: sha, run_attempt: 1, status: 'completed', conclusion: 'success',
+        html_url: 'https://github.com/acme/widgets/actions/runs/22', event: 'pull_request', head_branch: branch,
+        pull_requests: [{ number: 42, head: { sha }, base: { sha: 'b'.repeat(40) } }] },
     ] })
     .mockResolvedValueOnce({ total_count: 1, jobs: [
       { id: 37, run_id: 21, run_attempt: 1, head_sha: sha, name: 'build', status: 'completed', conclusion: 'success', html_url: 'https://github.com/acme/widgets/actions/runs/21/job/37' },
     ] })
-    .mockResolvedValueOnce({ total_count: 0, artifacts: [] })
+    .mockResolvedValueOnce({ total_count: 1, artifacts: [
+      { id: 51, name: 'package', archive_download_url: 'https://api.github.com/repos/acme/widgets/actions/artifacts/51/zip', expired: false,
+        workflow_run: { id: 21, head_sha: sha } },
+    ] })
   const evidence = JSON.parse((await read(`actions/ticket/${ticket.id}/commit/${sha}`) as { text: string }).text)
   expect(evidence).toMatchObject({ provider: 'github-actions', repository: 'acme/widgets', work: { kind: 'ticket', id: ticket.id }, sha,
-    required: ['build'], satisfied: true, checks: [{ name: 'build', status: 'completed', conclusion: 'success', passed: true }] })
+    required: ['build'], satisfied: true, checks: [{ name: 'build', status: 'completed', conclusion: 'success', passed: true,
+      run: { id: 21, attempt: 1, sha }, job: { id: 37 },
+      artifacts: [{ id: 51, name: 'package', url: 'https://api.github.com/repos/acme/widgets/actions/artifacts/51/zip', expired: false }] }] })
   expect(gh.mock.calls[0]![0]).toEqual(['api', `repos/acme/widgets/actions/runs?head_sha=${sha}&per_page=100&page=1`])
   expect(git.mock.calls.map(([args]) => args)).toEqual([
     ['rev-parse', '--show-toplevel'], ['remote', 'get-url', 'origin'], ['rev-parse', '--verify', 'HEAD'],
@@ -602,7 +612,8 @@ it('binds ticket and handoff evidence to their own commit SHA and required job n
     const sha = path?.includes('head_sha=') ? path.split('head_sha=')[1]?.split('&')[0] : path?.includes('/runs/11/') ? shaTicket : shaPlan
     const run = sha === shaTicket ? 11 : 22
     if (path?.includes('head_sha=')) return { total_count: 1, workflow_runs: [
-      { id: run, workflow_id: 4, run_number: 1, head_sha: sha, run_attempt: 1, status: 'completed', conclusion: 'success', html_url: `https://github.com/acme/widgets/actions/runs/${run}` },
+      { id: run, workflow_id: 4, run_number: 1, head_sha: sha, run_attempt: 1, status: 'completed', conclusion: 'success',
+        html_url: `https://github.com/acme/widgets/actions/runs/${run}`, event: 'push', head_branch: ticket.execution!.ownership!.identity.branch },
     ] }
     if (path?.includes('/jobs?')) return { total_count: 1, jobs: [
       { id: run + 100, run_id: run, run_attempt: 1, head_sha: sha, name: 'release / build', status: 'completed', conclusion: 'success',
@@ -630,7 +641,8 @@ it('does not count unconfigured or missing required Actions jobs as passing evid
   checkouts({ [ticket.execution!.directory]: { sha } })
   const gh = vi.spyOn(Commands.prototype, 'gh').mockImplementation(async ([, path]) => {
     if (path?.includes('head_sha=')) return { total_count: 1, workflow_runs: [
-      { id: 31, workflow_id: 4, run_number: 1, head_sha: sha, run_attempt: 1, status: 'completed', conclusion: 'success', html_url: 'https://github.com/acme/widgets/actions/runs/31' },
+      { id: 31, workflow_id: 4, run_number: 1, head_sha: sha, run_attempt: 1, status: 'completed', conclusion: 'success',
+        html_url: 'https://github.com/acme/widgets/actions/runs/31', event: 'push', head_branch: ticket.execution!.ownership!.identity.branch },
     ] }
     if (path?.includes('/jobs?')) return { total_count: 1, jobs: [
       { id: 32, run_id: 31, head_sha: sha, name: 'build', status: 'completed', conclusion: 'success',
@@ -657,9 +669,8 @@ it('refuses unowned or malformed Actions resources and never exposes them to wor
   const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
   const sha = 'd'.repeat(40)
   const gh = vi.spyOn(Commands.prototype, 'gh').mockClear()
-  for (const resource of [`actions/ticket/missing/commit/${sha}`, `actions/plan/missing/commit/${sha}`]) {
-    await expect(read(resource)).rejects.toThrow('Unknown ticket or handoff')
-  }
+  await expect(read(`actions/ticket/missing/commit/${sha}`)).rejects.toThrow('Unknown ticket')
+  await expect(read(`actions/plan/missing/commit/${sha}`)).rejects.toThrow('Unknown ticket or handoff')
   for (const invalid of [sha.slice(1), sha.toUpperCase(), `${sha}d`, `${sha}\n`, `../../${sha}`]) {
     await expect(read(`actions/ticket/${ticket.id}/commit/${invalid}`)).rejects.toThrow('Use actions/')
   }
@@ -681,7 +692,7 @@ it('refuses unrelated green SHAs for existing tickets and handoffs before asking
   const gh = vi.spyOn(Commands.prototype, 'gh').mockResolvedValue({ total_count: 1, workflow_runs: [
     { id: 1, workflow_id: 4, run_number: 1, head_sha: unrelated, run_attempt: 1, status: 'completed', conclusion: 'success' },
   ] })
-  await expect(read(`actions/ticket/${ticket.id}/commit/${unrelated}`)).rejects.toThrow('not verified for this ticket')
+  await expect(read(`actions/ticket/${ticket.id}/commit/${unrelated}`)).rejects.toThrow('Unknown ticket')
   await expect(read(`actions/plan/${handoff.id}/commit/${unrelated}`)).rejects.toThrow('not verified for this plan')
   expect(gh).not.toHaveBeenCalled()
 })
@@ -697,9 +708,10 @@ it('refuses handoffs for another repository and ticket directories that cannot p
   const gh = vi.spyOn(Commands.prototype, 'gh').mockResolvedValue({ total_count: 0, workflow_runs: [] })
   await expect(read(`actions/plan/${handoff.id}/commit/${sha}`)).rejects.toThrow('repository differs')
   expect(git).not.toHaveBeenCalled()
-  await expect(read(`actions/ticket/${ticket.id}/commit/${sha}`)).rejects.toThrow('not verified for this ticket')
+  await expect(read(`actions/ticket/${ticket.id}/commit/${sha}`)).rejects.toThrow('Unknown ticket')
   git.mockResolvedValueOnce(`${ticket.execution!.directory}-parent\n`)
-  await expect(read(`actions/ticket/${ticket.id}/commit/${sha}`)).rejects.toThrow('not verified for this ticket')
+  await expect(read(`actions/ticket/${ticket.id}/commit/${sha}`)).rejects.toThrow('Unknown ticket')
+  mkdirSync(ticket.execution!.directory, { recursive: true })
   git.mockRejectedValue(new Error('Checkout unavailable'))
   await expect(read(`actions/ticket/${ticket.id}/commit/${sha}`)).rejects.toThrow('not verified for this ticket')
   expect(gh).not.toHaveBeenCalled()
@@ -782,9 +794,9 @@ it('rejects a stale own PR or a PR whose head comes from another repository', as
       base: { sha: 'c'.repeat(40) }, merge_commit_sha: 'd'.repeat(40) }
     throw new Error(`Actions must not be queried for an unowned PR: ${path}`)
   })
-  await expect(read(`actions/ticket/${ticket.id}/commit/${sha}`)).rejects.toThrow('not verified for this ticket')
+  await expect(read(`actions/ticket/${ticket.id}/commit/${sha}`)).rejects.toThrow('Unknown ticket')
   head = sha; repository = 'other/widgets'
-  await expect(read(`actions/ticket/${ticket.id}/commit/${sha}`)).rejects.toThrow('not verified for this ticket')
+  await expect(read(`actions/ticket/${ticket.id}/commit/${sha}`)).rejects.toThrow('Unknown ticket')
   expect(gh.mock.calls.map(([args]) => args[1])).toEqual([
     'repos/acme/widgets/pulls/42', 'repos/acme/widgets/pulls/42',
   ])

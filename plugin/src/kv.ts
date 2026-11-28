@@ -11,6 +11,7 @@ import type { TestHistory } from './core/delivery-check.ts'
 import type { PlanIntegrationView, PlanReleaseIntent } from './core/plan-integration.ts'
 import type { PromptVersion } from './app/prompts.ts'
 import type { MainlineIntent } from './app/mainline-queue.ts'
+import type { ActionsEvidence } from './sources/actions-evidence.ts'
 import type { PlanRepairSource, PlanRevision } from './app/plans.ts'
 import type { RequirementPreview } from './app/plan-requirements.ts'
 import type { StagnationRecord } from './app/plan-stagnation.ts'
@@ -156,6 +157,7 @@ export const KV = {
   planStagnation: { ticket: family<StagnationRecord>('plan-stagnation:') },
   /** Mainline: versioned Ticket attempts and the FIFO per GitHub repo/ref. */
   mainline: { ticket: family<MainlineIntent[], [ticketId: string]>('mainline-ticket:'),
+    actions: family<ActionsEvidence, [intentId: string]>('mainline-actions:'),
     pending: family<string[], [target: string]>('mainline-pending:') },
   /** Scoped attention: durable action receipts and at most one active credential blocker per Ticket. */
   attention: { credential: family<CredentialBlocker>('credential-action:'), active: family<string>('active-credential-action:') },

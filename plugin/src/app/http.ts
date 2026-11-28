@@ -2,6 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import { z } from 'zod'
@@ -16,8 +17,10 @@ import { PolicyConfigSchema, policyVersion } from '../policy.ts'
 import { SettingsConflict, type Settings } from './settings.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
 import { UserError, type EngineForPeople, type Ticket } from '../core/index.ts'
+import { PLAN_ROLES } from '../core/plan.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import type { DshExecutor } from '../executor/dsh.ts'
+import { docTreePathSchema, type DocTreeDocument } from '../executor/doc-tree.ts'
 import type { Health } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import type { Sessions } from './sessions.ts'
@@ -31,11 +34,14 @@ import type { TextCache } from './cache.ts'
 import type { PlanIntegrationView } from '../core/plan-integration.ts'
 import { PlanArtifactFileSchema, type PlanArtifactFile } from './plan-artifacts.ts'
 import { actorIdPattern, TopicBindingError, type TopicBinding } from './topic-binding.ts'
-import type { LinkTarget, ViewHost } from './views/records.ts'
+import { page, type LinkTarget, type ViewHost } from './views/records.ts'
 import { SettingsApprovalSchema, SettingsProposalSchema } from '../confirmed-settings.ts'
 import type { SettingsConfirmations } from './settings-confirmations.ts'
 import type { Variable } from './execution-environment.ts'
 import { policyHistory } from './settings-history.ts'
+import { runtimeModeView, saveRuntimeMode } from './runtime-mode.ts'
+import { planGraph, planNodeDetail, type PlanReadHost } from './views/plans.ts'
+import type { Plans } from './plans.ts'
 import { overview } from './views/overview.ts'
 import { settingsView } from './views/settings.ts'
 import { sourcesStatus, type SetupState } from './views/sources.ts'
@@ -62,12 +68,16 @@ export interface HttpHost {
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery'>
   readonly settings: Pick<Settings, 'view' | 'save' | 'pause' | 'sync' | 'refreshLabels'>
   readonly engine: EngineForPeople
-  readonly executor: Pick<DshExecutor, 'activeCount'>
+  readonly executor: Pick<DshExecutor, 'activeCount'> & Partial<Pick<DshExecutor, 'readDocTree'>>
   /** Session context snapshots and cumulative usage, shared with the Hub's `session/<id>` resource. */
   readonly meter: Pick<SessionMeter, 'read'>
   readonly projectMeter: Pick<ProjectMeter, 'read'>
   readonly runLimits?: { view(ticketId?: string): RunLimitStatus | undefined }
   readonly inspection?: Pick<IdleInspection, 'view' | 'approveRepair'>
+  readonly plans?: Pick<Plans, 'list'>
+  readonly planRead?: PlanReadHost
+  ticketDeliveryEvidence?(id: string): Promise<ApiResponse<'GET tickets/:id/delivery-check'>>
+  ticketActionsEvidence?(id: string, commit: string): Promise<ApiResponse<'GET tickets/:id/actions/:commit'>>
   readonly planIntegration?: { view(id: string): PlanIntegrationView | undefined }
   readonly planArtifact?: (id: string) => Promise<PlanArtifactFile | undefined>
   readonly attention: Pick<ScopedAttention, 'summary' | 'entry' | 'verify'>
@@ -195,6 +205,10 @@ const SourceBlock = z.templateLiteral(['source:', z.string().regex(/^[a-z][a-z0-
 const SettingsBlockSchema = z.union([z.enum(['policy', 'eval', 'executor']), SourceBlock])
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
 const nonBlank = z.string().refine(value => value.trim().length > 0 && !/[\u0000\r\n]/.test(value))
+const PlanListQuery = z.strictObject({ offset: count.default(0), limit: count.min(1).max(100).default(20) })
+const PlanGraphQuery = z.strictObject({ view: z.enum(['focus', 'all']).default('focus'), role: z.enum(PLAN_ROLES).optional() })
+const DocTreeQuery = z.strictObject({ path: docTreePathSchema.default('DOCS.md'), ticketId: nonBlank.max(256).optional() })
+const RuntimeModeRequest = z.strictObject({ mode: z.enum(['desktop', 'headless']), revision: z.string().length(64).regex(/^[a-f0-9]{64}$/) })
 const PromptStageRequest = z.strictObject({ config: z.unknown(), baseRevision: z.number().int().nonnegative(),
   maintenanceTicketId: nonBlank })
 const VerifyRequest = z.strictObject({ cli: nonBlank })
@@ -276,7 +290,7 @@ function runtimeView({ mode, status, reason, projectId, resumedFrom }: RuntimeVi
 }
 
 const installationRoutes: ReadonlySet<keyof Api> = new Set(['GET runtime', 'GET onboarding', 'POST onboarding/github/verify',
-  'GET projects', 'POST projects', 'POST projects/:projectId/select'])
+  'GET projects', 'POST projects', 'POST projects/:projectId/select', 'GET runtime/mode', 'PUT runtime/mode'])
 
 const topicBindingRoutes: Partial<Record<keyof Api, true>> = {
   'GET topic-binding': true, 'POST topic-binding': true, 'POST topic-binding/unbind': true,
@@ -289,6 +303,8 @@ const projectMeterRoutes: Partial<Record<keyof Api, true>> = {
 const requiredProjectRoutes: Partial<Record<keyof Api, true>> = {
   'GET hub/conversation': true, 'GET plans/:id/delivery': true, 'GET plans/:id/artifact': true,
   'GET project/inspection': true, 'POST project/inspection/:id/repair': true,
+  'GET plans': true, 'GET plans/:id': true, 'GET plans/:id/nodes/:nodeId': true,
+  'GET tickets/:id/delivery-check': true, 'GET tickets/:id/actions/:commit': true, 'GET doc-tree': true,
 }
 
 const runLimitRoutes: Partial<Record<keyof Api, true>> = {
@@ -310,8 +326,9 @@ function assertProjectScope(active: string | null, requested: string | string[] 
   if (active !== null && requirement !== 'optional' && requested === undefined) throw new InstallationError(409, 'projectScopeRequired')
 }
 
-function routes(runtime: HttpHost): Routes {
+function routes(ctx: Context, runtime: HttpHost): Routes {
   const { store } = runtime
+  const modeMount = randomUUID()
   const verifyBinding = runtime.verifyTopicBinding?.bind(runtime)
   const ticket = (id: string) => { if (!store.tickets.get(id)) throw new RouteError(404, 'Ticket not found'); return id }
   const promptBody = (input: { body: (maxBytes?: number) => Promise<unknown> }) => input.body(promptByteLimit(runtime.machine.promptMaxChars.get()))
@@ -332,6 +349,11 @@ function routes(runtime: HttpHost): Routes {
   }
   return {
     'GET runtime': () => runtimeView(installationOf(runtime).runtime()),
+    'GET runtime/mode': () => runtimeModeView(ctx, runtime.machine, modeMount),
+    'PUT runtime/mode': async ({ body, write }) => {
+      const input = installationInput(RuntimeModeRequest, await body())
+      return write(() => saveRuntimeMode(ctx, runtime.machine, modeMount, input))
+    },
     'GET onboarding': () => onboardingView(installationOf(runtime).onboarding()),
     'POST onboarding/github/verify': async ({ body, write }) => {
       const request = installationInput(VerifyRequest, await body())
@@ -438,6 +460,23 @@ function routes(runtime: HttpHost): Routes {
       return ticketList(views(runtime), state, offset, limit)
     },
     'GET tickets/:id': ({ params }) => ticketPage(runtime, params.id),
+    'GET tickets/:id/delivery-check': async ({ params }) => {
+      if (!runtime.ticketDeliveryEvidence) throw new RouteError(404, 'Ticket evidence is not available')
+      try { return await runtime.ticketDeliveryEvidence(params.id) }
+      catch (error) {
+        if (error instanceof UserError || error instanceof InstallationError) throw error
+        throw new Error('Ticket evidence read failed.')
+      }
+    },
+    'GET tickets/:id/actions/:commit': async ({ params }) => {
+      if (params.commit.length !== 40 || /[^a-f0-9]/.test(params.commit)) throw new RouteError(400, 'Expected a 40-character lowercase commit SHA')
+      if (!runtime.ticketActionsEvidence) throw new RouteError(404, 'Ticket Actions evidence is not available')
+      try { return await runtime.ticketActionsEvidence(params.id, params.commit) }
+      catch (error) {
+        if (error instanceof UserError || error instanceof InstallationError) throw error
+        throw new Error('Ticket Actions evidence read failed.')
+      }
+    },
     'POST tickets/:id/retry': ({ params, write }) => write(() => {
       runtime.assertNewWork?.()
       const id = ticket(params.id)
@@ -491,6 +530,40 @@ function routes(runtime: HttpHost): Routes {
         return result
       }, verifyProjectBinding)
     },
+    'GET plans': ({ query }) => {
+      const { offset, limit } = PlanListQuery.parse(query)
+      if (!runtime.plans) throw new RouteError(404, 'Plans are not available')
+      const { items, ...rest } = page(runtime.plans.list().sort((a, b) => a.id.localeCompare(b.id)), offset, limit)
+      return { ...rest, items: items.map(({ id, handoffId, specId }) => ({ id, handoffId, specId })) }
+    },
+    'GET plans/:id': ({ params, query }) => {
+      const { view, role } = PlanGraphQuery.parse(query)
+      const graph = runtime.planRead && planGraph(runtime.planRead, params.id)
+      if (!graph) throw new UserError('unknownPlan', { id: params.id })
+      const { context: _context, nodes: all, ...header } = graph
+      const focus = new Set<string>()
+      if (view === 'focus') for (const node of all) if (node.focused) {
+        focus.add(node.id)
+        for (const parent of node.blockedBy) focus.add(parent)
+      }
+      const nodes = all.filter(node => (view === 'all' || focus.has(node.id)) && (!role || node.role === role))
+      const visible = new Set(nodes.map(node => node.id))
+      const edges = nodes.flatMap(node => node.blockedBy.filter(from => visible.has(from)).map(from => ({ from, to: node.id })))
+      return { ...header, nodes, edges }
+    },
+    'GET plans/:id/nodes/:nodeId': ({ params }) => {
+      const node = runtime.planRead && planNodeDetail(runtime.planRead, params.id, params.nodeId)
+      if (!node) throw new UserError('unknownPlanNode', { id: params.id, node: params.nodeId })
+      return node
+    },
+    'GET doc-tree': async ({ query }) => {
+      const { path, ticketId } = DocTreeQuery.parse(query)
+      let doc: DocTreeDocument | undefined
+      try { doc = await runtime.executor.readDocTree?.(path, ticketId) }
+      catch { throw new Error('Doc Tree read failed.') }
+      if (!doc) throw new RouteError(404, 'Doc Tree document not found')
+      return doc
+    },
     'GET plans/:id/delivery': ({ params }) => {
       const view = runtime.planIntegration?.view(params.id)
       if (!view) throw new UserError('unknownPlan', { id: params.id })
@@ -534,7 +607,7 @@ function match(table: Routes, method: string, segments: string[]) {
 }
 export function registerHttp(ctx: Context, runtime: HttpHost): () => Promise<void> {
   if (ctx.webServer.host !== '127.0.0.1') throw new Error('Orchestrator management requires a loopback Web server')
-  const table = routes(runtime)
+  const table = routes(ctx, runtime)
   let writing: 'installation' | 'project' | undefined
   let activeWrite: Promise<unknown> | undefined
   let retiring = false
@@ -603,12 +676,19 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => Promise<voi
           || topicBindingRoutes[route.key] === true || requiredProjectRoutes[route.key] === true
         const mountedRoute = requiredProject || route.key === 'GET onboarding' || route.key === 'GET settings'
           || route.key === 'GET prompts' || route.key === 'POST prompts/preview' || projectMeterRoutes[route.key]
+          || route.key === 'GET runtime/mode'
         const requirement = requiredProject ? 'required' : 'optional'
         if (mountedRoute) mounted = readableMount(scope, requirement)
         else if (!installationRoute && scope !== undefined && route.key.startsWith('GET ')) {
           assertProjectScope(runtime.installation?.runtime().projectId ?? null, scope, 'optional')
         }
         const query = Object.fromEntries(url.searchParams)
+        if ((route.key === 'GET plans' || route.key === 'GET plans/:id' || route.key === 'GET doc-tree') &&
+            url.searchParams.size !== Object.keys(query).length) throw new RouteError(400, 'Duplicate query parameter')
+        if ((route.key === 'GET plans/:id/nodes/:nodeId' || route.key === 'GET tickets/:id/delivery-check'
+          || route.key === 'GET tickets/:id/actions/:commit' || route.key === 'GET runtime/mode' || route.key === 'PUT runtime/mode') && url.searchParams.size !== 0) {
+          throw new RouteError(400, 'Unexpected query parameter')
+        }
         if (attentionRoute && (route.key === 'GET attention/summary'
           ? [...url.searchParams.keys()].some(key => key !== 'planId') || url.searchParams.getAll('planId').length > 1
           : url.searchParams.size !== 0)) throw new RouteError(400, 'Invalid attention query')
@@ -618,6 +698,9 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => Promise<voi
           throw new RouteError(400, 'Invalid plan delivery query')
         }
         if (route.key === 'POST project/inspection/:id/repair' && url.searchParams.size !== 0) throw new RouteError(400, 'Invalid inspection repair query')
+        if (route.key === 'PUT runtime/mode' && req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+          throw new RouteError(400, 'Expected Content-Type: application/json')
+        }
         if ((route.key === 'POST attention/credentials/:id/verify' || route.key === 'POST project/inspection/:id/repair' ||
           (confirmationRoute && route.key.startsWith('POST ')))
           && req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {

@@ -47,7 +47,7 @@ This isolates plugin-managed state, workspace assignments and Source activity. I
 
 ## Installation API
 
-The six installation-wide routes under `/orchestrator/api/` are available before project setup completes. Installation reads ignore the project scope header except `GET onboarding`, which reads model readiness for the current mount and rejects a supplied stale project ID or a switch in progress. Installation writes do not require a scope but reject a supplied stale ID with `409 staleProject`. JSON success responses are HTTP 200, including `blocked` and `models-required` onboarding results. POST bodies, where specified, are strict JSON objects up to 131,072 bytes. `cli`, `repository`, `workspace` and `baseRef` must be nonblank strings with no NUL, CR or LF. For required headers and loopback access, see [006 Deployment](006-deployment.md#management-api).
+Installation-wide routes under `/orchestrator/api/` are available before project setup completes. `GET runtime` and `GET projects` ignore the project scope header. `GET onboarding` reads model readiness for the current mount and rejects a supplied stale project ID or a switch in progress; `GET runtime/mode` uses the same scope check (see `022-panel-api.md`). Installation writes do not require a scope but reject a supplied stale ID with `409 staleProject`. JSON success responses are HTTP 200, including `blocked` and `models-required` onboarding results. POST bodies, where specified, are strict JSON objects up to 131,072 bytes. `cli`, `repository`, `workspace` and `baseRef` must be nonblank strings with no NUL, CR or LF. For required headers and loopback access, see [006 Deployment](006-deployment.md#management-api).
 
 | Method and path | JSON request body | JSON response |
 | --- | --- | --- |

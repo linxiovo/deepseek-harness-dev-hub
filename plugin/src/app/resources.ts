@@ -1,10 +1,13 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
 import { createHash } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { z } from 'zod'
 import { UserError, key, latestReport, reached, reviewStatus, runningAssignment, threadKey, viewDelivery, type Assignment, type Ticket,
   type Trigger } from '../core/index.ts'
-import { failedCheckObligations, type TestHistory } from '../core/delivery-check.ts'
+import { failedCheckObligations, type DeliveryLedger, type DeliveryRevision, type FailedCheckObligation, type TestHistory } from '../core/delivery-check.ts'
+import type { ReviewAxis, ReviewEvidence } from '../core/model.ts'
+import type { PlanDeliveryReceipt } from '../core/plan.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { inspectWorktree } from '../executor/worktree.ts'
 import { docTreeImpactSchema, docTreeScopeSchema } from '../executor/doc-tree.ts'
@@ -19,6 +22,7 @@ import { feishuTriggerId } from '../sources/feishu-trigger.ts'
 import { ASSIGNMENTS, INPUTS, assignmentLine, decisionCard, decisionDetails, inputLine, newestPage, preview, textPage, threadCard, ticketCard,
   ticketDetails, triggerCard, type TicketThread } from './cards.ts'
 import { threadTitle } from './views/records.ts'
+import { planGraph, planNodeDetail } from './views/plans.ts'
 import { transcriptEntry } from './context.ts'
 import { builtInParts, defaultPrompts, SKILL_PREFIX } from './prompts.ts'
 import { bundledSkills, isBundledSkill } from './skill-files.ts'
@@ -26,15 +30,16 @@ import type { Context } from '@deepseek-ai/cordis'
 import { CliError, type Commands } from '../infra/commands.ts'
 import { sameDirectory } from '../infra/environment.ts'
 import { KV } from '../kv.ts'
+import type { Settings as SettingsValue } from '../policy.ts'
 import type { Handoffs } from './handoffs.ts'
-import { PlanDeliveryReceiptSchema, type Plans } from './plans.ts'
+import { mainlineDeliveryReceipt, type Plans } from './plans.ts'
 import type { PlanStagnation } from './plan-stagnation.ts'
 import type { PlanControl } from './plan-control.ts'
 import type { PlanRequirements } from './plan-requirements.ts'
 import { mainlineAttempts, mainlineIntent, type CheckDeliveryTarget, type DeliveryTargetObservation,
   type MainlineCiBinding, type MainlineIntent, type MergeApproval } from './mainline-queue.ts'
 import type { ProjectMeter } from './project-meter.ts'
-import type { RunLimitStatus } from './run-limits.ts'
+import type { RunLimitStatus, RunLimits } from './run-limits.ts'
 import type { ScopedAttention } from './scoped-attention.ts'
 import type { PromptVersion, Prompts } from './prompts.ts'
 import type { SessionMeter } from './session-meter.ts'
@@ -130,7 +135,7 @@ export interface ResourceHost {
 }
 export interface MainResourceHost extends ResourceHost {
   readonly projectMeter: Pick<ProjectMeter, 'read'>
-  readonly runLimits?: { view(ticketId?: string): RunLimitStatus | undefined }
+  readonly runLimits?: Pick<RunLimits, 'view' | 'forDispatch'>
   readonly attention: Pick<ScopedAttention, 'summary' | 'forTicket'>
   readonly sessions: Pick<Sessions, 'status' | 'modelRetry'>
   readonly settings: Pick<Settings, 'view' | 'block'>
@@ -214,11 +219,12 @@ const trigger = (host: ResourceHost, id: string, ticketId?: string): Trigger => 
   return found
 }
 /** Fetch and cache a source resource on offset 0, serving subsequent offsets from the session cache. */
-async function sourcePage(read: Read, source: string, fetch: () => Promise<unknown>) {
+async function sourcePage(read: Read, source: string, fetch: () => Promise<unknown>, version?: 'delivered') {
   const { host, resource, offset, sessionId } = read
-  const body = offset === 0 ? JSON.stringify(await fetch()) : host.pages.get(`${sessionId}:${resource}`)
+  const key = version ? `${sessionId}:${resource}:${version}` : `${sessionId}:${resource}`
+  const body = offset === 0 ? JSON.stringify(await fetch()) : host.pages.get(key)
   if (body === undefined) throw new Error(`Read this ${source === 'feishu' ? 'Feishu' : 'GitHub'} resource from offset 0 first`)
-  if (offset === 0) host.pages.set(`${sessionId}:${resource}`, body)
+  if (offset === 0) host.pages.set(key, body)
   return text(read, body)
 }
 
@@ -230,22 +236,31 @@ const pullEvidence = z.looseObject({
 })
 /** A local commit belongs to work only when its checkout root and GitHub remote match the configured repository. */
 async function verifyCheckout(commands: Commands, directory: string | undefined, sha: string, kind: 'ticket' | 'plan'): Promise<void> {
-  const refused = `Commit is not verified for this ${kind}`
-  if (!directory?.trim()) throw new Error(refused)
+  const refused = () => kind === 'ticket' ? new UserError('unknownTicket') : new Error('Commit is not verified for this plan')
+  if (!directory?.trim()) throw refused()
   try {
     const root = (await commands.git(['rev-parse', '--show-toplevel'], directory)).trim()
-    if (!sameDirectory(root, directory)) throw new Error(refused)
+    if (!sameDirectory(root, directory)) throw refused()
     const remote = (await commands.git(['remote', 'get-url', 'origin'], directory)).trim().replace(/\.git\/?$/i, '')
     const repository = /^(?:https:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/?$/i.exec(remote)?.[1]
-    if (repository?.toLowerCase() !== commands.repository.toLowerCase()) throw new Error(refused)
-    if ((await commands.git(['rev-parse', '--verify', 'HEAD'], directory)).trim() !== sha) throw new Error(refused)
+    if (repository?.toLowerCase() !== commands.repository.toLowerCase()) throw refused()
+    if ((await commands.git(['rev-parse', '--verify', 'HEAD'], directory)).trim() !== sha) throw refused()
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') throw error
-    throw new Error(refused, { cause: error })
+    if (error instanceof UserError || (error instanceof Error && error.name === 'AbortError')) throw error
+    if (kind === 'ticket') {
+      const missing = await stat(directory).then(() => false, (failure: NodeJS.ErrnoException) =>
+        failure.code === 'ENOENT' || failure.code === 'ENOTDIR')
+      if (missing) throw refused()
+    }
+    throw new Error(`Commit is not verified for this ${kind}`, { cause: error })
   }
 }
 
 type RequiredChecks = readonly GithubConfig['requiredChecks'][number][]
+function requiredTicketChecks({ store }: ResourceHost, ticket: Ticket, settings?: SettingsValue): RequiredChecks {
+  if (ticket.plan) return store.get(KV.plans.requiredChecks(ticket.id)) ?? []
+  return githubKind.schema.parse((settings ?? store.settings()).sources.github?.config ?? {}).requiredChecks
+}
 
 interface TicketPull { number: unknown; own: boolean }
 function ticketPull(host: ResourceHost, ticket: Ticket): TicketPull | undefined {
@@ -260,18 +275,25 @@ function ticketPull(host: ResourceHost, ticket: Ticket): TicketPull | undefined 
 async function ticketActions(commands: Commands, ticket: Ticket, sha: string, required: RequiredChecks,
   associatedPull: TicketPull | undefined, base?: string, checkout?: DeliveryCheckout): Promise<{ evidence: ActionsEvidence; ci?: MainlineCiBinding }> {
   const work = { kind: 'ticket', id: ticket.id } as const
-  if (!associatedPull || base !== undefined) await verifyCheckout(commands, ticket.execution?.directory, sha, 'ticket')
-  if (!associatedPull) return { evidence: await actionsEvidence(commands, work, sha, required, undefined, checkout?.branch),
-    ...checkout ? { ci: { branch: checkout.branch } } : {} }
+  if (associatedPull && base !== undefined) await verifyCheckout(commands, ticket.execution?.directory, sha, 'ticket')
+  if (!associatedPull) {
+    const { execution } = ticket, ownership = execution?.ownership
+    const branch = checkout?.branch ?? (execution && ownership?.verified && ownership.ticket === ticket.id &&
+      sameDirectory(ownership.identity.worktree, execution.directory) ? ownership.identity.branch : undefined)
+    if (!branch) throw new UserError('unknownTicket')
+    await verifyCheckout(commands, execution?.directory, sha, 'ticket')
+    return { evidence: await actionsEvidence(commands, work, sha, required, undefined, branch),
+      ...checkout ? { ci: { branch } } : {} }
+  }
   const { number } = associatedPull
-  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0) throw new Error('Ticket has no verifiable pull request')
+  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0) throw new UserError('unknownTicket')
   const readPull = () => commands.api(pullEvidence, `pulls/${number}`)
   const matchesTarget = (pr: z.infer<typeof pullEvidence>) => !checkout || (
     `refs/heads/${pr.base.ref}` === checkout.baseRef && pr.base.repo?.full_name.toLowerCase() === commands.repository.toLowerCase() &&
     associatedPull.own && pr.head.ref === checkout.branch)
   const pull = await readPull()
   if (pull.head.sha !== sha || !pull.head.repo || (associatedPull.own && pull.head.repo.full_name.toLowerCase() !== commands.repository.toLowerCase()) ||
-    (base !== undefined && (pull.base.sha !== base || pull.state !== 'open' || !matchesTarget(pull)))) throw new Error('Commit is not verified for this ticket')
+    (base !== undefined && (pull.base.sha !== base || pull.state !== 'open' || !matchesTarget(pull)))) throw new UserError('unknownTicket')
   const evidence = await actionsEvidence(commands, work, sha, required,
     { number, baseSha: pull.base.sha, ...pull.merge_commit_sha ? { mergeSha: pull.merge_commit_sha } : {} })
   if (base !== undefined) {
@@ -314,8 +336,7 @@ function deliveryState(host: ResourceHost, id: string): DeliveryState {
   const credentialBlocked = host.credentialBlocked?.(id) === true
   const quotaBlocked = host.quotaBlocked?.(id) === true
   const settings = host.store.settings()
-  const required = ticket.plan ? host.store.get(KV.plans.requiredChecks(id)) ?? []
-    : githubKind.schema.parse(settings.sources.github?.config ?? {}).requiredChecks
+  const required = requiredTicketChecks(host, ticket, settings)
   const pull = required.length ? ticketPull(host, ticket) : undefined
   const proposal = host.prompts.proposal(id)
   const proposalState = proposal === undefined ? undefined : host.prompts.state(proposal)
@@ -367,6 +388,36 @@ const ciBinding = z.union([
   z.strictObject({ pull: z.number().int().positive(), runs: z.record(z.string().regex(/^[1-9][0-9]*$/), z.number().int().positive()) }),
   z.strictObject({ branch: z.string().min(1) }),
 ])
+
+function boundTicketActions(commands: Commands, id: string, base: string, candidate: string, required: RequiredChecks, ci: MainlineCiBinding) {
+  const work = { kind: 'ticket', id } as const
+  return 'pull' in ci ? actionsEvidence(commands, work, candidate, required, { number: ci.pull, baseSha: base, boundRuns: ci.runs })
+    : actionsEvidence(commands, work, candidate, required, undefined, ci.branch)
+}
+
+/** Read live candidate Actions, or the exact evidence stored atomically when a delivered Ticket was closed. */
+export async function ticketActionsEvidence(host: ResourceHost, id: string, sha: string, signal?: AbortSignal): Promise<ActionsEvidence> {
+  signal?.throwIfAborted()
+  let ticket = host.store.tickets.get(id)
+  if (!ticket) throw new UserError('unknownTicket')
+  if (sha.length !== 40 || !commitSha.safeParse(sha).success) throw new Error('A complete lowercase commit SHA is required')
+  const { commands } = host
+  if (ticket.ended?.by !== 'delivery') {
+    const { evidence } = await ticketActions(commands.withSignal(signal), ticket, sha, requiredTicketChecks(host, ticket), ticketPull(host, ticket))
+    signal?.throwIfAborted()
+    ticket = host.store.tickets.get(id)
+    if (!ticket) throw new UserError('unknownTicket')
+    if (ticket.ended?.by !== 'delivery') return evidence
+  }
+
+  const intent = mainlineAttempts(host.store, id).findLast(attempt => attempt.candidate === sha &&
+    mainlineDeliveryReceipt(host.store, ticket, attempt) !== undefined)
+  if (!intent || intent.target.slug.toLowerCase() !== commands.repository.toLowerCase()) throw new UserError('unknownTicket')
+  const recorded = host.store.get(KV.mainline.actions(intent.id))
+  if (!recorded?.satisfied || recorded.sha !== sha || recorded.work.kind !== 'ticket' || recorded.work.id !== id ||
+      recorded.repository.toLowerCase() !== commands.repository.toLowerCase()) throw new UserError('unknownTicket')
+  return recorded
+}
 
 const scopedDocuments = z.object({ scope: docTreeScopeSchema, impact: docTreeImpactSchema })
 
@@ -441,7 +492,7 @@ async function inspectDelivery(host: ResourceHost, id: string, signal?: AbortSig
   let actions: ActionsEvidence | undefined
   let ci: MainlineCiBinding | undefined
   let ciFailure: { code?: number; exit_code?: number } | undefined
-  let ciStatus = state.required.length ? 'pending_local_gate' : 'required_checks_unconfigured'
+  let ciStatus: DeliveryCiStatus = state.required.length ? 'pending_local_gate' : 'required_checks_unconfigured'
   let observation: DeliveryTargetObservation | undefined
   let rulesRevision: number | undefined
   let rulesMissing: string | undefined
@@ -471,13 +522,9 @@ async function inspectDelivery(host: ResourceHost, id: string, signal?: AbortSig
         if (scope?.formal) {
           // Only the final prewrite binding may select evidence. A push can itself close the PR or advance its base.
           const fixed = ciBinding.safeParse(scope.replay.ci)
-          if (fixed.success) {
-            const work = { kind: 'ticket', id } as const
-            if ('pull' in fixed.data) actions = await actionsEvidence(commands, work, candidate, state.required,
-              { number: fixed.data.pull, baseSha: scope.replay.base, boundRuns: fixed.data.runs })
-            else if (fixed.data.branch === checkout?.branch) actions = await actionsEvidence(commands, work, candidate, state.required,
-              undefined, fixed.data.branch)
-            if (actions) ci = fixed.data
+          if (fixed.success && ('pull' in fixed.data || fixed.data.branch === checkout?.branch)) {
+            actions = await boundTicketActions(commands, id, scope.replay.base, candidate, state.required, fixed.data)
+            ci = fixed.data
           }
         } else {
           ({ evidence: actions, ci } = await ticketActions(commands, state.ticket, candidate, state.required, state.pull, base, checkout))
@@ -540,8 +587,8 @@ export async function approveMainline(host: ResourceHost, id: string, candidate:
 
 /** Bind the mainline observation to fresh candidate evidence before authorizing the closing transaction. */
 export async function inspectFormalDelivery(host: ResourceHost, intent: MainlineIntent, verify: CheckDeliveryTarget, signal?: AbortSignal) {
-  const { missing, approval, observation } = await inspectDelivery(host, intent.ticket_id, signal, { replay: intent, formal: true, verify })
-  return { missing, ...(approval ? { approval } : {}), ...(observation ? { observation } : {}) }
+  const { missing, approval, observation, actions } = await inspectDelivery(host, intent.ticket_id, signal, { replay: intent, formal: true, verify })
+  return { missing, ...(approval ? { approval } : {}), ...(observation ? { observation } : {}), ...(actions ? { actions } : {}) }
 }
 
 /** Recheck non-Git authorization synchronously at the point that starts the Git write. */
@@ -552,19 +599,15 @@ export function authorizeMainline(host: ResourceHost, id: string, approval: Merg
   }
 }
 
-function formalDeliverySummary(host: ResourceHost, ticket: Ticket, attempt: MainlineIntent | undefined, missing: string[]) {
+type FormalDelivery = { status: 'delivered'; receipt: PlanDeliveryReceipt } | { status: 'pending' } | { status: 'blocked'; missing: string[] }
+
+function formalDeliverySummary(host: ResourceHost, ticket: Ticket, attempt: MainlineIntent | undefined, missing: string[]): FormalDelivery | undefined {
   const plan = ticket.plan
   if (!plan) return undefined
   // Worker readers need no Plan administration access. A node receipt on its own cannot prove the ticket was closed.
   if (ticket.ended?.by === 'delivery' && ticket.ended.outcome === 'merged') {
-    const node = host.store.get(KV.plans.node(plan.planId, plan.nodeId))
-    if (node?.status === 'delivered' && node.planId === plan.planId && node.nodeId === plan.nodeId &&
-        node.claim?.ticketId === ticket.id && node.claim.planId === plan.planId && node.claim.nodeId === plan.nodeId) {
-      const receipt = PlanDeliveryReceiptSchema.safeParse(node.delivery)
-      if (receipt.success && receipt.data.ticketId === ticket.id && receipt.data.assignmentId === ticket.assignments.at(-1)?.id) {
-        return { status: 'delivered' as const, receipt: receipt.data }
-      }
-    }
+    const receipt = attempt && mainlineDeliveryReceipt(host.store, ticket, attempt)
+    if (receipt) return { status: 'delivered', receipt }
     return { status: 'blocked' as const, missing: ['plan_claim'] }
   }
   if (attempt?.delivery_missing !== undefined) return { status: 'blocked' as const, missing: attempt.delivery_missing }
@@ -583,15 +626,52 @@ function requireTicketReview(ticket: Ticket, id: string) {
   throw new Error('Unknown ticket review')
 }
 
-async function deliveryPage(read: Read, id: string) {
-  const { host, signal, offset } = read
-  const cacheKey = `${read.sessionId}:${read.resource}`
-  // Later pages are historical evidence from this Session's offset 0; they never announce queue readiness.
-  if (offset !== 0) {
-    const cached = host.pages.get(cacheKey)
-    if (!cached) throw new Error('Read this delivery-check from offset 0 first')
-    return text(read, cached)
+type DeliveryCiStatus = 'pending_local_gate' | 'required_checks_unconfigured' | 'required_workflow_unconfigured' | 'unsupported_revision'
+  | 'passed' | 'not_passed' | 'unavailable' | 'stale'
+type DeliveryLedgerEntry = DeliveryLedger['events'][number]
+type DeliveryStamp = Pick<DeliveryLedgerEntry, 'at' | 'revision'>
+type DeliveryFinding = Extract<DeliveryLedgerEntry, { kind: 'first-retro' | 'final-retro' }>['findings'][number] & DeliveryStamp
+type DeliveryCriterionResult = Extract<DeliveryLedgerEntry, { kind: 'acceptance' }>['results'][number] & DeliveryStamp
+type DeliveryIssue = DeliveryFinding | (DeliveryCriterionResult & { category: 'acceptance' })
+type DeliveryCriteria = readonly { id: string; text: string }[]
+
+export interface TicketDeliveryEvidence {
+  ticket_id: string
+  assignment_id: string | null
+  base: string | null
+  candidate: string | null
+  generation: number | null
+  clean: boolean
+  missing: string[]
+  ready: boolean
+  ci_status: DeliveryCiStatus
+  status: 'ready_to_queue' | 'return_for_recheck'
+  mainline: MainlineIntent | { status: 'pending_merge' }
+  formal_delivery?: FormalDelivery
+  evidence: Pick<TicketDeliveryEvidence, 'ticket_id' | 'assignment_id' | 'base' | 'candidate' | 'generation' | 'mainline'> & {
+    observed_at: string
+    criteria: DeliveryCriteria
+    local: {
+      revision: DeliveryRevision | null
+      events: (DeliveryLedgerEntry & { read: string })[]
+      reviews: (ReviewEvidence & { read: string })[]
+      failed_checks: (FailedCheckObligation & { confirmed_by: ReviewAxis[] })[]
+      blockers: DeliveryIssue[]
+      repaired: DeliveryIssue[]
+      followups: DeliveryFinding[]
+      acceptance: { id: string; text: string; result: (DeliveryCriterionResult & { text: string }) | null }[]
+      tests: Extract<DeliveryLedgerEntry, { kind: 'tests' }> | null
+      docs: Extract<DeliveryLedgerEntry, { kind: 'docs' }> | null
+      missing: string[]
+      ready: boolean
+    }
+    revisions: Record<'base' | 'candidate', { worktree: string; sha: string; ref: string }> | null
+    ci: { status: DeliveryCiStatus; required: RequiredChecks; evidence: ActionsEvidence | null; failure?: { code?: number; exit_code?: number } }
   }
+}
+
+/** The same version-matched evidence serves the panel and the Hub's offset-0 delivery read. */
+export async function ticketDeliveryEvidence(host: ResourceHost, id: string, signal?: AbortSignal): Promise<TicketDeliveryEvidence> {
   const { state, checkout, local, missing, actions, ciStatus, ciFailure } = await inspectDelivery(host, id, signal)
   const attempt = mainlineIntent(host.store, id)
   const mainline = attempt ?? { status: 'pending_merge' as const }
@@ -604,14 +684,28 @@ async function deliveryPage(read: Read, id: string) {
     base: checkout?.base ?? state.ticket.execution?.base?.sha ?? null, candidate: checkout?.candidate ?? null,
     generation: state.generation ?? null, clean: checkout?.clean ?? false, missing, ready, ci_status: ciStatus,
     status: ready ? 'ready_to_queue' as const : 'return_for_recheck' as const, mainline, ...formal ? { formal_delivery: formal } : {} }
-  const body = JSON.stringify({ observed_at: new Date().toISOString(), ticket_id: id, assignment_id: header.assignment_id,
+  const evidence = { observed_at: new Date().toISOString(), ticket_id: id, assignment_id: header.assignment_id,
     base: header.base, candidate: header.candidate, generation: header.generation, mainline: header.mainline,
     criteria: state.criteria, local: { ...local,
       events: local.events.map((event, index) => ({ ...event, read: deliveryObservationRead(id, index) })),
       reviews: local.reviews.map(review => ({ ...review, read: ticketReviewRead(id, review.id) })) },
     revisions: checkout ? { base: { worktree: checkout.worktree, sha: checkout.base, ref: checkout.baseRef },
       candidate: { worktree: checkout.worktree, sha: checkout.candidate, ref: `refs/heads/${checkout.branch}` } } : null,
-    ci: { status: ciStatus, required: state.required, evidence: actions ?? null, ...ciFailure ? { failure: ciFailure } : {} } })
+    ci: { status: ciStatus, required: state.required, evidence: actions ?? null, ...ciFailure ? { failure: ciFailure } : {} } }
+  return { ...header, evidence }
+}
+
+async function deliveryPage(read: Read, id: string) {
+  const { host, signal, offset } = read
+  const cacheKey = `${read.sessionId}:${read.resource}`
+  // Later pages are historical evidence from this Session's offset 0; they never announce queue readiness.
+  if (offset !== 0) {
+    const cached = host.pages.get(cacheKey)
+    if (!cached) throw new Error('Read this delivery-check from offset 0 first')
+    return text(read, cached)
+  }
+  const { evidence, ...header } = await ticketDeliveryEvidence(host, id, signal)
+  const body = JSON.stringify(evidence)
   const page = text(read, body)
   host.pages.set(cacheKey, body)
   return { ...header, ...page }
@@ -693,7 +787,8 @@ const ROUTES: readonly Route[] = [
     return preview
   }],
   ['plan/', read => {
-    const { plans, handoffs, attention, stagnation, planControl } = main(read)
+    const host = main(read)
+    const { plans, handoffs, attention, stagnation, planControl } = host
     const [id, section, nodeId, ...extra] = read.rest.split('/')
     if (id && section === 'meter' && nodeId === undefined) return projectMeter(read, 'plan', id)
     if (id && section === 'attention' && nodeId === undefined) return attention.summary(id)
@@ -723,32 +818,23 @@ const ROUTES: readonly Route[] = [
     if (!id || extra.length || (section !== undefined && section !== 'delivery' && (section !== 'node' || !nodeId))
       || (section === 'delivery' && nodeId !== undefined)) throw new Error('Unknown plan resource')
     if (nodeId) {
-      const node = plans.node(id, nodeId)
+      const node = planNodeDetail(host, id, nodeId)
       if (!node) throw new UserError('unknownPlanNode', { id, node: nodeId })
       const { instructions, ...detail } = node
       const page = list(read, (offset, count) => instructions.slice(offset, offset + count))
-      const action = detail.claim && attention.forTicket(detail.claim.ticketId)
-      const recovery = detail.claim && stagnation.view(detail.claim.ticketId)
-      return { ...detail, ...(action ? { attention: action } : {}), ...(recovery ? { recovery } : {}),
-        instructions: page.items, next_offset: page.next_offset }
+      return { ...detail, instructions: page.items, next_offset: page.next_offset }
     }
     const handoff = handoffs.get(id)
     if (!handoff) throw new UserError('unknownPlan', { id })
     if (section === 'delivery') {
-      const view = main(read).planIntegration?.view(id)
+      const view = host.planIntegration?.view(id)
       if (!view) throw new UserError('unknownPlan', { id })
       return view
     }
-    const graph = plans.view(id)
+    const graph = planGraph(host, id)
     if (graph) {
       const { nodes, context, ...header } = graph
-      const nodePage = list(read, (offset, count) => nodes.slice(offset, offset + count).map(node => {
-        const action = node.claim && attention.forTicket(node.claim.ticketId)
-        const recovery = node.claim && stagnation.view(node.claim.ticketId)
-        return { ...node, ...(action ? { attention: action } : {}),
-          ...(recovery ? { recovery: { status: recovery.status, failureId: recovery.failureId,
-            read: `plan/${id}/node/${node.id}` } } : {}) }
-      }))
+      const nodePage = list(read, (offset, count) => nodes.slice(offset, offset + count))
       const contextPage = list(read, (offset, count) => context.slice(offset, offset + count))
       return { ...header, delivery: `plan/${id}/delivery`, control: `plan/${id}/control`, nodes: nodePage.items, context: contextPage.items,
         revision_read: `plan/${id}/revision/${header.revision}`, next_offset: nodePage.next_offset ?? contextPage.next_offset }
@@ -841,18 +927,26 @@ const ROUTES: readonly Route[] = [
     if (!match || match[0] !== read.rest) throw new Error('Use actions/<ticket|plan>/<id>/commit/<40 lowercase hex SHA>')
     const [, kind, id, sha] = match
     if ((kind !== 'ticket' && kind !== 'plan') || !id || !sha) throw new Error('Use actions/<ticket|plan>/<id>/commit/<40 lowercase hex SHA>')
-    const ticket = kind === 'ticket' ? host.store.tickets.get(id) : undefined
-    const handoff = kind === 'plan' ? host.handoffs.get(id) : undefined
-    if (!ticket && !handoff) throw new Error('Unknown ticket or handoff')
+    if (kind === 'ticket') {
+      const ticket = host.store.tickets.get(id)
+      if (!ticket) throw new UserError('unknownTicket')
+      // Never join live pages to a formal receipt's immutable evidence.
+      const delivered = ticket.ended?.by === 'delivery'
+      return sourcePage(read, 'github', async () => {
+        const evidence = await ticketActionsEvidence(host, id, sha, read.signal)
+        if (delivered !== (host.store.tickets.get(id)?.ended?.by === 'delivery')) {
+          throw new Error('Ticket closed while reading Actions evidence. Read this GitHub resource from offset 0 first')
+        }
+        return evidence
+      }, delivered ? 'delivered' : undefined)
+    }
+    const handoff = host.handoffs.get(id)
+    if (!handoff) throw new Error('Unknown ticket or handoff')
     const commands = host.commands.withSignal(read.signal)
-    const required = ticket?.plan ? host.store.get(KV.plans.requiredChecks(id)) ?? []
-      : githubKind.schema.parse(host.store.settings().sources.github?.config ?? {}).requiredChecks
+    const required = githubKind.schema.parse(host.store.settings().sources.github?.config ?? {}).requiredChecks
     return sourcePage(read, 'github', async () => {
-      if (ticket) return (await ticketActions(commands, ticket, sha, required, ticketPull(host, ticket))).evidence
-      if (handoff) {
-        if (handoff.project.repository.toLowerCase() !== commands.repository.toLowerCase()) throw new Error('Handoff repository differs from configured repository')
-        await verifyCheckout(commands, handoff.project.workspace, sha, kind)
-      }
+      if (handoff.project.repository.toLowerCase() !== commands.repository.toLowerCase()) throw new Error('Handoff repository differs from configured repository')
+      await verifyCheckout(commands, handoff.project.workspace, sha, kind)
       return actionsEvidence(commands, { kind, id }, sha, required)
     })
   }],

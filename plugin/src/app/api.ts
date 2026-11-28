@@ -18,6 +18,13 @@ import type { ScopedAttention } from './scoped-attention.ts'
 import type { PlanIntegrationView } from '../core/plan-integration.ts'
 import type { InspectionRepairApproval, InspectionRepairInput, InspectionView } from './idle-inspection.ts'
 import type { SettingsProposal, SettingsConfirmationView } from '../confirmed-settings.ts'
+import type { Plan, PlanRole } from '../core/plan.ts'
+import type { DocTreeDocument } from '../executor/doc-tree.ts'
+import type { TicketDeliveryEvidence } from './resources.ts'
+import type { PlanGraphView, PlanNodeDetailView } from './views/plans.ts'
+import type { RuntimeModeSave, RuntimeModeView } from './runtime-mode.ts'
+import type { SettingsSaveResult } from './settings.ts'
+import type { ActionsEvidence } from '../sources/actions-evidence.ts'
 
 export const TICKET_FILTERS = ['open', 'person', 'working', 'idle', 'ended'] as const
 export const THREAD_FILTERS = ['subscribed', 'evaluating', 'recent', 'all'] as const
@@ -30,6 +37,8 @@ type Delivery = 'injected' | 'pending'
 
 export interface Api {
   'GET runtime': { response: RuntimeView }
+  'GET runtime/mode': { response: RuntimeModeView }
+  'PUT runtime/mode': { body: RuntimeModeSave; response: RuntimeModeView }
   'GET onboarding': { response: OnboardingView }
   'POST onboarding/github/verify': { body: VerifyGithubInput; response: OnboardingView }
   'GET projects': { response: ProjectsView }
@@ -62,10 +71,12 @@ export interface Api {
   'POST decisions/:id/dismiss': { response: { dismissed: true } }
   'GET tickets': { query?: Paged & { state?: TicketFilter }; response: TicketListView }
   'GET tickets/:id': { response: TicketPageView }
+  'GET tickets/:id/delivery-check': { response: TicketDeliveryEvidence }
+  'GET tickets/:id/actions/:commit': { response: ActionsEvidence }
   'POST tickets/:id/retry': { response: { retried: true } }
   'POST tickets/:id/stop': { response: { stopped: true } }
   'POST executor/pause': { body: { paused: boolean }; response: { paused: boolean } }
-  'PUT settings/:block': { body: { value: unknown; revision: number }; response: { revision: number; restarting: boolean } }
+  'PUT settings/:block': { body: { value: unknown; revision: number }; response: SettingsSaveResult }
   'GET policy/history': { response: HistoryView }
   'POST policy-sync/:id': { response: { policy: unknown } }
   'POST setup/check': { response: { restarting: true } }
@@ -75,6 +86,11 @@ export interface Api {
   'GET project/meter': { response: ProjectMeterView }
   'GET project/inspection': { query?: Paged; response: InspectionView }
   'POST project/inspection/:id/repair': { body: InspectionRepairInput; response: InspectionRepairApproval }
+  'GET plans': { query?: Paged; response: { items: Pick<Plan, 'id' | 'handoffId' | 'specId'>[]; total: number; next_offset: number | null } }
+  'GET plans/:id': { query?: { view?: 'focus' | 'all'; role?: PlanRole };
+    response: Omit<PlanGraphView, 'context'> & { edges: { from: string; to: string }[] } }
+  'GET plans/:id/nodes/:nodeId': { response: PlanNodeDetailView }
+  'GET doc-tree': { query?: { path?: string; ticketId?: string }; response: DocTreeDocument }
   'GET plans/:id/meter': { response: ProjectMeterView }
   'GET plans/:id/artifact': { response: Blob }
   'GET plans/:id/delivery': { response: PlanIntegrationView }

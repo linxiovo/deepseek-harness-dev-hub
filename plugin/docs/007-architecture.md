@@ -408,6 +408,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
 | `src/app/installation-api.ts` | Installation route contract, public views and typed refusals |
 | `src/app/installation.ts` | GitHub onboarding, project registration and selection, and runtime lifecycle view |
+| `src/app/runtime-mode.ts` | Read and save the host profile's runtime mode through its original versioned configuration service |
 | `src/app/projects.ts` | SQLite project catalog, canonical bindings, selection and suspension records |
 | `src/app/setup.ts` | Setup, and `setupChanged`, whether a save changes a field setup reads |
 | `src/app/passes.ts` | Passes, the pass scheduler |
@@ -469,10 +470,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/tools/inspection.ts` | Mounts paged snapshot reads and evidenced findings on the verified native inspection root only. |
 | `src/app/tools/executor.ts` | An Executor Session's tools |
 | `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
-| `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
+| `src/app/api.ts` | Typed HTTP request and response contracts consumed by the panel; see `022-panel-api.md` |
 | `src/app/views/text.ts` | The two forms of a view's text: `preview`, plain text on one line, and `markdown` without HTML; `plain` and `readable` |
 | `src/app/views/records.ts` | The rows the views share: Triggers, Tickets, Threads, Decisions and Channel links; `ticketExecution`, the public projection of verified worktree facts that reads a legacy record as unverified; and `ownersOf`, the owners of follow-ups as one request reads them |
 | `src/app/views/tickets.ts` | The Ticket lists by stage, a Ticket's page, the Mandate basis facts and the Executor's load |
+| `src/app/views/plans.ts` | Plan graph, progress and node evidence shared by the panel and Hub |
 | `src/app/views/threads.ts` | The Thread lists, a Thread's timeline, the search and the Decision list |
 | `src/app/views/sources.ts` | The Source status: each Source instance's state, its last day's counts, and what it filtered and dropped in that day |
 | `src/app/views/settings.ts` | The settings page's view: each block with its revision, each Source's settings with its kind's form, and the execution environment |
@@ -483,7 +485,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/executor/inspection-git.ts` | Pins the scoped object in the local project ref and reads only ordinary Git tree/blob pages at that commit. |
 | `src/executor/repository-identity.ts` | `validateRepositoryIdentity` reads the clone's local `remote.origin.url` without modifying it or contacting GitHub; it accepts one direct github.com HTTPS, SSH or Git URL for the configured owner/name, case-insensitively and with an optional `.git` suffix, and refuses missing, ambiguous, unsupported or mismatched origins with `WorktreeRejected` |
 | `src/executor/mainline-git.ts` | Isolated GitHub branch observation, committed shared-rule manifest inspection, reproducible integration commits and lease-checked fast-forward writes |
-| `src/executor/doc-tree.ts` | Candidate-bound Doc Tree structure and changed-path evidence; see `011-doc-tree-impact.md` |
+| `src/executor/doc-tree.ts` | Committed Markdown snapshots for the panel (`022-panel-api.md`) and candidate-bound structure evidence for Worker review (`011-doc-tree-impact.md`) |
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. Supports native Windows batch wrappers and process-tree cancellation. `CliError` carries the code reported by the CLI, such as a GitHub HTTP status; when nothing is printed, the error describes how the command ended without exposing its arguments. `validItems` skips and counts malformed list items |
 | `src/infra/environment.ts` | The agent's process environment: platform-specific command shims, the git configuration and credential helper, `runAsWorker` through the DeepSeek Harness subprocess interface, and the checks of the environment and of a Ticket's directory |
 | `src/infra/paths.ts` | The package's root, where packaged files are |
@@ -561,6 +563,7 @@ The TypeScript build configuration uses tsdown's automatic loader. The `unrun` d
 | `tests/worktrees.spec.ts` | Real Git worktrees through acceptance and the Ticket query: each Ticket's Session, branch and pinned base, isolated writes, refusal of an ordinary directory, another Ticket's worktree or a wrong base without cleanup, one writer for concurrent claims, and a retry only after the previous writer stops and ownership matches |
 | `tests/worktree-inspector.spec.ts` | `inspectRepository`, `inspectWorktree` and `validateWorktreeDestination` on temporary Git repositories: a canonical clone and linked worktree accepted, while an ordinary folder, a foreign repository or worktree, a wrong branch or base, and an alias path are refused without changing the tree; destination isolation refuses the primary checkout, registered worktrees, symlink aliases and unrelated Git checkouts without creating paths; reuse requires a previously verified claim |
 | `tests/doc-tree.spec.ts` | Doc Tree structure and committed-candidate evidence in real Git repositories |
+| `tests/panel-doc-tree.spec.ts` | Managed Doc Tree HTTP reads against real Git worktrees, verified mainline observations and isolated Ticket revisions |
 | `tests/repository-identity.spec.ts` | Real Git clones: the fixture's matching origin, GitHub HTTPS/SSH/Git variants, and refusals of wrong owner or repository, missing or duplicate origins, and disguised or unsupported URLs without modifying the clone |
 | `tests/mainline-git.spec.ts` | Real Git mainline fetches, strict ancestry, atomic lease rejection and committed shared-rule manifest inspection |
 | `tests/bundle-patch.spec.ts` | The bundle's patch, read as DeepSeek Harness reads it, and the worker, read-only router and planner presets it defines |
@@ -591,7 +594,7 @@ The TypeScript build configuration uses tsdown's automatic loader. The `unrun` d
 | `tests/tools.spec.ts` | Role-scoped `orchestrator_read`, review and Actions evidence bound to a work item and checkout, main tools including mounted Hub maintenance, and internal Worker take-up without an outbound message |
 | `tests/handoff.spec.ts` | A confirmed handoff through the public Hub and planner tools: persistence across a restart, one planner task, the single question and resume, publication, and the refusals |
 | `tests/topic-binding.spec.ts` | Mounted-project Feishu topic isolation, answer provenance, card and API confirmation races, fallback/expiry, effective listening and model admission after a quota approval |
-| `tests/plans.spec.ts` | Automatic spec continuation, graph and role queries, invalid graph refusal, root/node message isolation, usage, credential and quota pauses, concurrent model admission and claim replay through public Session tools, DSH streams and HTTP |
+| `tests/plans.spec.ts` | Plan graph and evidence parity across Hub and scoped HTTP, invalid graph refusal, usage, scoped pauses, model admission and claim replay |
 | `tests/credential-smoke.spec.ts` | Credential smoke CLI against loopback HTTP: request scope, explicit verification and safe results; not a live account check |
 | `tests/runtime-concurrency.spec.ts` | Overlapping Triggers, deliveries and launches; Worker inbox recovery after restart, checked after the runtime drains launch and delivery effects against real Git worktrees |
 | `tests/http.spec.ts` | Management request bounds; ticket worktree and writer projections; meter status, ID decoding, project-scoped binary artifact streaming, same-origin protection and project switch races |

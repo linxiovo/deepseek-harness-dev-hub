@@ -18,6 +18,15 @@ import { setupChanged, type Setup } from './setup.ts'
 import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 
+/** Receipt for a version-checked settings block save; a no-op can retain its revision. */
+export interface SettingsSaveResult {
+  saved: true
+  revision: number
+  policy_changed: boolean
+  restarting: boolean
+  context_delivery: 'injected' | 'pending'
+}
+
 /**
  * Indicates an optimistic concurrency conflict when saving or syncing a settings block against a stale revision.
  * Thrown by `Settings.save` and `Settings.sync` and translated into an HTTP 409 response by the management routes.
@@ -195,7 +204,7 @@ export class Settings {
    * @throws SettingsConflict when `block`'s revision changed before or during validation checks.
    * @throws UserError | z.ZodError when `block` is unknown, the source is not installed, `value` is invalid (such as an `executor` block carrying `paused`, which only `pause` sets), a non-panel `origin` changes panel-only fields, or a role-model or account check fails.
    */
-  async save(block: SettingsBlock, value: unknown, revision: number, origin: SettingsOrigin, authorize?: () => void) {
+  async save(block: SettingsBlock, value: unknown, revision: number, origin: SettingsOrigin, authorize?: () => void): Promise<SettingsSaveResult> {
     const { store, sources, sessions } = this.host
     const stale = () => revision !== store.blockRevision(block)
     if (stale()) throw new SettingsConflict('Settings changed. Reload before saving.')

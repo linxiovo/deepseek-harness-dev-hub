@@ -1,9 +1,17 @@
-import { posix } from 'node:path'
+import { createHash } from 'node:crypto'
+import { dirname, posix } from 'node:path'
 import { decodeHTML } from 'entities'
 import GithubSlugger from 'github-slugger'
 import { Marked, Parser } from 'marked'
 import { z } from 'zod'
 import { CliError, type Commands } from '../infra/commands.ts'
+
+export interface DocTreeDocument {
+  path: string
+  markdown: string
+  source: { kind: 'mainline'; ref: string; commit: string; observedAt?: string }
+    | { kind: 'ticket'; ticketId: string; worktree: string; commit: string; unmerged: boolean }
+}
 
 export interface DocTreeIssue {
   kind: 'broken-link' | 'invalid-navigation' | 'invalid-declaration' | 'unreachable'
@@ -26,6 +34,7 @@ interface DocLink {
 
 interface TreeEntry {
   mode: string
+  type: string
   oid: string
 }
 
@@ -34,12 +43,15 @@ type GitRead = (...args: string[]) => Promise<string>
 const fullSha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
 const unsafePathCharacter = /[\u0000-\u001f\u007f\\]/
 const maxLinkTargets = 512
+const maxDocumentBytes = 1024 * 1024
+const objectOptions = ['--no-replace-objects', '--literal-pathspecs']
 const isMarkdownDocument = (path: string): boolean => /\.(?:md|markdown)$/i.test(path)
 
-const markdownPath = z.string().refine(path => path.length <= 512 && isMarkdownDocument(path) && !/[\\:\x00-\x1f\x7f]/.test(path)
-  && path.split('/').every(part => part !== '' && part !== '.' && part !== '..'), 'Expected a repository-relative Markdown path')
-const docPaths = z.array(markdownPath).refine(paths => paths.length <= 100, 'At most 100 paths may be declared')
-export const docTreeScopeSchema = z.strictObject({ root: markdownPath.nullable(), routes: docPaths, leaves: docPaths })
+export const docTreePathSchema = z.string().refine(path => path.length <= 512 && isMarkdownDocument(path)
+  && !/[\\:\p{Cc}\p{Cs}]/u.test(path) && path.split('/').every(part => part !== '' && part !== '.' && part !== '..'),
+  'Expected a repository-relative Markdown path')
+const docPaths = z.array(docTreePathSchema).refine(paths => paths.length <= 100, 'At most 100 paths may be declared')
+export const docTreeScopeSchema = z.strictObject({ root: docTreePathSchema.nullable(), routes: docPaths, leaves: docPaths })
 export const docTreeImpactSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('updated'), documents: docPaths.refine(paths => paths.length > 0), contracts: docPaths }),
   z.strictObject({ kind: z.literal('unchanged'), reason: z.string().trim().min(1).max(1000) }),
@@ -105,7 +117,70 @@ function localTarget(from: string, href: string): { path: string; directory: boo
 }
 
 const regularFile = (entry: TreeEntry | undefined): entry is TreeEntry =>
-  entry?.mode === '100644' || entry?.mode === '100755'
+  entry?.type === 'blob' && (entry.mode === '100644' || entry.mode === '100755')
+
+async function treeEntry(git: GitRead, commit: string, path: string): Promise<TreeEntry | undefined> {
+  const output = await git('ls-tree', '--full-tree', '-z', `--abbrev=${commit.length}`, commit, '--', path)
+  if (!output) return undefined
+  const match = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]+)\t/.exec(output)
+  if (!match || match[3]!.length !== commit.length || output.slice(match[0].length) !== `${path}\0`)
+    throw new Error('Unexpected Doc Tree Git entry')
+  return { mode: match[1]!, type: match[2]!, oid: match[3]! }
+}
+
+const unknownLazyFetch = (error: unknown): boolean => error instanceof CliError && [1, 129].includes(error.exitCode ?? 0)
+  && error.message.startsWith('unknown option: --no-lazy-fetch')
+
+async function requireCompleteClone(git: GitRead): Promise<void> {
+  try {
+    await git('config', '--includes', '--name-only', '--get-regexp', '^(extensions[.]partialclone|remote[.].*[.](promisor|partialclonefilter))$')
+  } catch (error) {
+    if (error instanceof CliError && error.exitCode === 1) return
+    throw error
+  }
+  throw new Error('Doc Tree cannot inspect a partial clone on this Git version; use a complete clone or upgrade Git')
+}
+
+/** Use local Git plumbing only, independent of inherited repository, object, transport and config overrides. */
+export async function docTreeReadCommands(commands: Pick<Commands, 'withIsolatedGit'>): Promise<Pick<Commands, 'git'>> {
+  const isolated = commands.withIsolatedGit({ LC_ALL: 'C', GIT_CONFIG_GLOBAL: '', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_GRAFT_FILE: '' })
+  // A Windows executable in the checkout must not shadow Git from PATH.
+  const cwd = dirname(process.execPath)
+  let lazyFetchOption = ['--no-lazy-fetch']
+  try { await isolated.git([...lazyFetchOption, '--version'], cwd) }
+  catch (error) {
+    if (!unknownLazyFetch(error)) throw error
+    lazyFetchOption = []
+  }
+  const options = [...lazyFetchOption, ...objectOptions, '--no-pager', '-c', 'core.commitGraph=false']
+  const invoke = (directory: string, args: string[]) => isolated.git([...options, '-C', directory, ...args], cwd)
+  return { git: async (args, directory) => {
+    // Older Git cannot disable lazy fetch. Metadata probes are safe; reject promisors before opening objects.
+    if (!lazyFetchOption.length && (args[0] === 'merge-base' || args[0] === 'ls-tree' || args[0] === 'cat-file'
+      || args[0] === 'rev-parse' && args.includes('--verify') && !args.includes('--symbolic-full-name')))
+      await requireCompleteClone((...args) => invoke(directory, args))
+    return invoke(directory, args)
+  } }
+}
+
+/** Read a committed, exact regular Markdown path. Non-text and oversized blobs are not documents. */
+export async function readDocTreeMarkdown(git: GitRead, commit: string, path: string): Promise<string | undefined> {
+  if (!fullSha.test(commit)) throw new Error('Doc Tree requires a full commit ID')
+  const entry = await treeEntry(git, commit, path)
+  if (!regularFile(entry) || (await git('cat-file', '-t', entry.oid)).trim() !== 'blob') return undefined
+  const sizeLine = (await git('cat-file', '-s', entry.oid)).trim()
+  if (!/^\d+$/.test(sizeLine)) throw new Error('Invalid Doc Tree blob size')
+  const size = Number(sizeLine)
+  if (size > maxDocumentBytes) return undefined
+  const text = await git('cat-file', 'blob', entry.oid)
+  // Commands decodes UTF-8 lossily. A real replacement character round-trips to the same object ID.
+  if (text.includes('\uFFFD') && createHash(commit.length === 40 ? 'sha1' : 'sha256')
+    .update(`blob ${size}\0`).update(text).digest('hex') !== entry.oid) return undefined
+  if (Buffer.byteLength(text) !== size) throw new Error('Incomplete Doc Tree blob output')
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)) return undefined
+  return text
+}
 
 /** Check a scoped Doc Tree and its link targets in an already verified immutable Git snapshot. */
 export async function inspectDocuments(git: GitRead, candidate: string, scope: DocTreeScope, changed: ReadonlySet<string>): Promise<DocTreeIssue[]> {
@@ -114,16 +189,7 @@ export async function inspectDocuments(git: GitRead, candidate: string, scope: D
   const entries = new Map<string, TreeEntry | undefined>()
   const lookup = async (path: string): Promise<TreeEntry | undefined> => {
     if (entries.has(path)) return entries.get(path)
-    const records = nulRecords(await git('ls-tree', '--full-tree', '-z', candidate, '--', path))
-    let entry: TreeEntry | undefined
-    if (records.length) {
-      const match = /^(\d{6}) (?:blob|tree|commit) ([0-9a-f]+)\t/.exec(records[0]!)
-      const [, mode, oid] = match ?? []
-      if (records.length !== 1 || !mode || !oid || oid.length !== candidate.length || records[0]!.slice(match![0].length) !== path) {
-        throw new Error(`Unexpected Git tree entry for ${path}`)
-      }
-      entry = { mode, oid }
-    }
+    const entry = await treeEntry(git, candidate, path)
     entries.set(path, entry)
     return entry
   }
@@ -225,7 +291,6 @@ export async function checkDocTree(
   if (!fullSha.test(candidate) || !fullSha.test(base)) throw new Error('Doc Tree requires full base and candidate commit SHAs')
   base = base.toLowerCase()
   candidate = candidate.toLowerCase()
-  const objectOptions = ['--no-replace-objects', '--literal-pathspecs']
   let options = ['--no-lazy-fetch', ...objectOptions]
   const git = async (...args: string[]): Promise<string> => {
     signal?.throwIfAborted()
@@ -241,16 +306,9 @@ export async function checkDocTree(
 
   try { await assertHead() }
   catch (error) {
-    if (!(error instanceof CliError) || ![1, 129].includes(error.exitCode ?? 0) || !error.message.startsWith('unknown option: --no-lazy-fetch')) throw error
+    if (!unknownLazyFetch(error)) throw error
     options = objectOptions
-    let partial = true
-    try {
-      await git('config', '--includes', '--name-only', '--get-regexp', '^(extensions[.]partialclone|remote[.].*[.](promisor|partialclonefilter))$')
-    } catch (failure) {
-      if (!(failure instanceof CliError) || failure.exitCode !== 1) throw failure
-      partial = false
-    }
-    if (partial) throw new Error('Doc Tree cannot inspect a partial clone on this Git version; use a complete clone or upgrade Git')
+    await requireCompleteClone(git)
     await assertHead()
   }
   if ((await git('rev-parse', '--verify', `${base}^{commit}`)).trim() !== base) throw new Error('Doc Tree base is not a pinned commit')

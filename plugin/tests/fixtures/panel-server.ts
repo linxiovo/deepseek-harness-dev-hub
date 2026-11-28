@@ -13,7 +13,7 @@ import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, Source
   TicketRow, TicketStage,
   TriggerRow } from '../../src/client/api.ts'
 import { SETUP_FIELDS } from '../../src/deployment.ts'
-import { developmentModelsReady, EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema } from '../../src/policy.ts'
+import { developmentModelsReady, effectiveRunLimits, EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema } from '../../src/policy.ts'
 import { SetupError, type SetupCode } from '../../src/setup.ts'
 import { feishuChannel } from '../../src/sources/feishu-trigger.ts'
 import { githubChannel } from '../../src/sources/github-trigger.ts'
@@ -170,6 +170,7 @@ const stateView = (): StateView => ({
 })
 const settingsView = (): ApiResponse<'GET settings'> => ({
   policyVersion: 'abcdef1234567890',
+  runLimitConfiguration: effectiveRunLimits(server.settings.executor),
   blocks: { policy: { value: server.settings.policy, revision: server.revisions.policy ?? 0 },
     eval: { value: server.settings.eval, revision: server.revisions.eval ?? 0 },
     executor: { value: server.settings.executor, revision: server.revisions.executor ?? 0 } },
@@ -317,11 +318,14 @@ const ticketOf = (id: string) =>
   [...server.tickets.open, ...server.person, ...server.tickets.ended].find(ticket => ticket.id === id) ?? server.ticketDetails[id]
 const SourceSave = z.object({ enabled: z.boolean(), config: z.unknown() })
 const installationUnavailable = () => refuse(404, 'Installation management is not available.', { code: 'installationUnavailable' })
+const noProject = () => refuse(409, 'No managed project is mounted.', { code: 'noProject' })
 
 const stagedPromptConfigs = new WeakMap<PanelServer, Map<number, PromptsView['current']['config']>>()
 
 const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET runtime': { answer: installationUnavailable },
+  'GET runtime/mode': { answer: installationUnavailable },
+  'PUT runtime/mode': { body: true, answer: installationUnavailable },
   'GET onboarding': { answer: installationUnavailable },
   'POST onboarding/github/verify': { body: true, answer: installationUnavailable },
   'GET projects': { answer: installationUnavailable },
@@ -338,6 +342,12 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET attention/summary': { query: ['planId'], answer: installationUnavailable },
   'GET attention/credentials/:id': { answer: installationUnavailable },
   'POST attention/credentials/:id/verify': { body: true, answer: installationUnavailable },
+  'GET plans': { query: ['offset', 'limit'], answer: noProject },
+  'GET plans/:id': { query: ['view', 'role'], answer: noProject },
+  'GET plans/:id/nodes/:nodeId': { answer: noProject },
+  'GET tickets/:id/delivery-check': { answer: noProject },
+  'GET tickets/:id/actions/:commit': { answer: noProject },
+  'GET doc-tree': { query: ['path', 'ticketId'], answer: noProject },
   'GET state': { answer: stateView },
   'GET overview': { answer: overviewView },
   'GET search': { query: ['q'], answer: async ({ query }) => {
@@ -396,6 +406,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
       : refuse(400, 'Invalid settings: block')
     if (body.revision !== (server.revisions[block] ?? 0)) return refuse(409, 'Settings changed. Reload before saving.')
     let restarting = false
+    const oldPolicy = server.settings.policy
     if (block === 'policy') server.settings = { ...server.settings, policy: PolicyConfigSchema.parse(body.value) }
     else if (block === 'executor') {
       const executor = ExecutorConfigSchema.parse(body.value)
@@ -416,7 +427,8 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
       server.settings = { ...server.settings, sources: { ...server.settings.sources, [source.kind]: { enabled, config } } }
     }
     server.revisions[block] = (server.revisions[block] ?? 0) + 1
-    return { restarting, revision: server.revisions[block] }
+    return { saved: true, restarting, revision: server.revisions[block], policy_changed: server.settings.policy !== oldPolicy,
+      context_delivery: restarting ? 'pending' : 'injected' }
   } },
   'GET policy/history': { answer: () => server.history },
   'POST policy-sync/:id': { answer: ({ params }) => ({ policy: server.settings.policy.sources[params.id] }) },

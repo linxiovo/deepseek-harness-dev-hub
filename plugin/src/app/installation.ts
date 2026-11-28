@@ -4,7 +4,7 @@ import { dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { key } from '../core/ids.ts'
 import type { ProjectRef } from '../core/handoff.ts'
-import { verifyGithubAccount, verifyGithubRepository, type Machine, type Probe, type VerifiedGithub } from '../deployment.ts'
+import { runtimeModeOf, verifyGithubAccount, verifyGithubRepository, type Machine, type Probe, type VerifiedGithub } from '../deployment.ts'
 import { validateRepositoryIdentity } from '../executor/repository-identity.ts'
 import { agentVariables, sameDirectory } from '../infra/environment.ts'
 import { developmentModelsReady, ExecutorConfigSchema, PolicyConfigSchema, type Settings } from '../policy.ts'
@@ -124,7 +124,7 @@ export class Installation implements InstallationApi {
   }
 
   runtime(): RuntimeView {
-    const mode = this.host.machine.runtimeMode ?? 'desktop'
+    const mode = runtimeModeOf(this.host.machine)
     const projectId = this.project?.id ?? null
     const state = { mode, projectId, resumedFrom: this.resumed }
     if (!this.started) return { ...state, status: 'starting', reason: null }

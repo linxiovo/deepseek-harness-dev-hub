@@ -49,6 +49,8 @@ const ERROR_MESSAGES = {
   invalidProject: 'Invalid project configuration.',
   invalidRequest: 'Invalid installation request.',
   installationUnavailable: 'Installation management is not available.',
+  runtimeModeReadOnly: 'The current profile does not allow changes to the runtime mode.',
+  runtimeModeConflict: 'The runtime mode configuration has changed. Refresh before saving again.',
   legacyProjectRequired: 'Migrate the legacy project before selecting another project.',
   legacyProjectMismatch: 'The project does not match the legacy project configuration.',
   projectConflict: 'The project conflicts with an existing project or operation.',

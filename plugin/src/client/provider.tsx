@@ -9,6 +9,8 @@ import { errorText, type T } from './text.ts'
 export interface PanelContext {
   t: T
   call: Call
+  /** Installation reads and writes that deliberately carry no project scope, such as onboarding and the project catalog. */
+  install: Call
   navigate: (route: Route, replace?: boolean) => void
   back: () => void
   backLabel: string
@@ -90,8 +92,8 @@ export function PanelProvider({ t, interval = 5000, openSession = noSession, nav
     const timer = setTimeout(() => setRestarting(undefined), 30_000)
     return () => clearTimeout(timer)
   }, [restarting])
-  const context = useMemo(() => ({ t, call, navigate, back, backLabel, openSession, notify, restart }), [t, call, navigate, back, backLabel,
-    openSession, notify, restart])
+  const context = useMemo(() => ({ t, call, install: installationCall, navigate, back, backLabel, openSession, notify, restart }),
+    [t, call, installationCall, navigate, back, backLabel, openSession, notify, restart])
   const data = useMemo(() => ({ state, error, reload, setup: state?.setup, running: state?.load.running ?? 0, restarts }), [state, error,
     reload, restarts])
   return <Panel.Provider value={context}><PanelState.Provider value={data}>

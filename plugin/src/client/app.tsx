@@ -8,7 +8,10 @@ import { EvalStatus } from './eval.tsx'
 import { ExecutionStatus } from './execution.tsx'
 import { ticketMark } from './marks.ts'
 import { GLOSSARY, GLOSSARY_VALUES, en, zh, type DshSuperagentKey } from './locales.ts'
+import { HubProvider, useHub } from './hub.tsx'
+import { HubNotice, Onboarding } from './onboarding.tsx'
 import { OverviewPage } from './overview.tsx'
+import { ProjectRail } from './projects.tsx'
 import { PanelProvider, usePanel, usePanelData } from './provider.tsx'
 import { HOME, TABS, initialLocation, lastSettingsGroup, remember, routeLabel, settingsRoute, type Location, type Route,
   type Tab } from './route.ts'
@@ -168,8 +171,12 @@ function Pages({ route, openTab, deploymentForm, target }: { route: Route; openT
   target?: ProjectNavigation | undefined }) {
   const { t } = usePanel()
   const { state, error, reload } = usePanelData()
+  const hub = useHub()
+  // The hub takes over only with a live state poll and installation answers; a stopping host keeps its original pages.
+  const workspace = state && !error ? hub.data : undefined
   // Keep the active tab scrolled into view on narrow screens when routes change via links.
   useEffect(() => { document.getElementById(`dt-tab-${route.page}`)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }) }, [route.page])
+  if (workspace && workspace.projects.projects.length === 0) return <Onboarding snapshot={workspace} />
   const waiting = error ? <p className="dt-error" role="alert">{error.message}</p> : <p className="dt-hint">{t('loading')}</p>
   if (target) {
     if (!state || error) return <main className="dt-page">{waiting}</main>
@@ -189,15 +196,15 @@ function Pages({ route, openTab, deploymentForm, target }: { route: Route; openT
         group={route.query.group} query={route.query} deploymentForm={deploymentForm} /> : waiting
     }
   })()
-  return <div className="dt-page">
-    <div className="dt-column">
-      <Header masterId={state?.masterId} />
-      {error && state && <p className="dt-error" role="status">{error.message}</p>}
-      <SegmentedTabs className="dt-tabs" label={t('pagesLabel')} value={route.page} onChange={openTab}
-        items={TABS.map(value => ({ value, label: t(`tab.${value}`), id: `dt-tab-${value}`, panelId: 'dt-page' }))} />
-      <main id="dt-page" role="tabpanel" aria-labelledby={`dt-tab-${route.page}`} className="dt-main">{page}</main>
-    </div>
+  const content = <div className="dt-column">
+    <Header masterId={state?.masterId} />
+    {workspace && workspace.onboarding.status !== 'ready' && <HubNotice view={workspace.onboarding} />}
+    {error && state && <p className="dt-error" role="status">{error.message}</p>}
+    <SegmentedTabs className="dt-tabs" label={t('pagesLabel')} value={route.page} onChange={openTab}
+      items={TABS.map(value => ({ value, label: t(`tab.${value}`), id: `dt-tab-${value}`, panelId: 'dt-page' }))} />
+    <main id="dt-page" role="tabpanel" aria-labelledby={`dt-tab-${route.page}`} className="dt-main">{page}</main>
   </div>
+  return <div className="dt-page">{workspace ? <div className="dt-hub"><ProjectRail />{content}</div> : content}</div>
 }
 
 /** Root panel component managing route history and shared panel state. */
@@ -216,6 +223,8 @@ export function App({ t, openSession, deploymentForm }: AppProps) {
   const openTab = useCallback((tab: Tab) => move(current => ({ stack: [], route: tab === 'settings'
     ? settingsRoute(lastSettingsGroup(current)) : { page: tab, id: undefined } })), [move])
   return <PanelProvider t={t} openSession={openSession} navigate={navigate} back={back} backLabel={routeLabel(t, location.stack.at(-1) ?? HOME)}>
-    <Pages route={location.route} openTab={openTab} deploymentForm={deploymentForm} target={target} />
+    <HubProvider>
+      <Pages route={location.route} openTab={openTab} deploymentForm={deploymentForm} target={target} />
+    </HubProvider>
   </PanelProvider>
 }

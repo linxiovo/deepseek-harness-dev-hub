@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { SettingsConflictError, type SettingsDescriptor, type SettingsForms } from '@deepseek-ai/dsh-settings'
 import { ToolRuntime, type ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -377,7 +377,7 @@ it('saves runtime mode once against the native profile revision and reads it bac
   const mutate = vi.fn(persist)
   const documentPath = join(directory, 'cordis.patch.yml')
   const bind = (ctx: Context) => {
-    ctx.reflect.provide('settings', { writable: true, documentPath, describe, mutate })
+    ctx.reflect.provide('settings', { [Service.tracker]: { associate: 'settings' }, writable: true, documentPath, describe, mutate })
     ctx.reflect.provide('configEditor', { documentPath, entries: () => [{ fiber: ctx.fiber, options: { id: ns } }] })
   }
   await (await restart({ runtimeMode: liveMode }, {}, bind)).ready

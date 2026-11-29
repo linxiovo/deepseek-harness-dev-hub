@@ -197,6 +197,88 @@ Open the URL printed in the log, then choose **Superagent** in the sidebar.
 
 During a local Harness UI smoke check, if the UI reports `dsh web authentication required; reopen the URL printed by dsh web`, the operator must reopen and authenticate through the exact URL printed by the current launch before starting the task. The agent pauses instead of bypassing authentication; never continue a task unauthenticated. A restart invalidates an earlier login URL, and a project or repository link does not grant or replace authentication. Do not paste the authentication query string into a task, transcript, log or ticket.
 
+### Native runtime mode smoke check
+
+Use the already-built candidate from [Install](#install) and its DSH prerequisites (`0.2.1-rc.3` is the reference version; any other version must satisfy `engines.dsh`). This check needs no GitHub account, Feishu bot, model, or registered project. Use a fresh native Web profile backed by its own writable patch file, not the built-in `headless` profile or an existing installation. The API contract is in `022-panel-api.md#runtime-mode`.
+
+1. From the candidate checkout root, repeat only the profile creation and bundle link from [Install](#install), under a new temporary `DSH_HOME`. Use a dedicated terminal and stop if any setup command fails.
+
+   POSIX:
+
+   ```sh
+   DSH_HOME=$(mktemp -d) && export DSH_HOME &&
+     dsh --profile superagent-mode-smoke --from-default-profile web --dump-config >/dev/null &&
+     dsh plugin --profile superagent-mode-smoke add "link:$PWD/plugin"
+   ```
+
+   Windows PowerShell (check that each `dsh` command exits with code 0 before continuing):
+
+   ```powershell
+   $homePath = Join-Path ([IO.Path]::GetTempPath()) ('superagent-mode-' + [guid]::NewGuid())
+   $env:DSH_HOME = (New-Item -ItemType Directory -Path $homePath -ErrorAction Stop).FullName
+   dsh --profile superagent-mode-smoke --from-default-profile web --dump-config > $null
+   $bundle = (Resolve-Path plugin).Path -replace '\\', '/'
+   dsh plugin --profile superagent-mode-smoke add "link:$bundle"
+   ```
+
+2. In a second terminal, open the Node.js REPL (`node`) and pick a free loopback port. Keep the REPL open through the restart so it retains both the port and the revisions:
+
+   ```js
+   const probe = require('node:net').createServer()
+   await new Promise((resolve, reject) => probe.once('error', reject).listen(0, '127.0.0.1', resolve))
+   const { port } = probe.address()
+   await new Promise((resolve, reject) => probe.close(err => err ? reject(err) : resolve()))
+   port
+   ```
+
+   In the new home, edit only `profiles/superagent-mode-smoke/cordis.patch.yml`. Set the port to the number just printed, and use a fresh, absolute state directory under that same temporary home. Replace the placeholders below, using a single-quoted absolute path such as `'/tmp/<new-home>/state'` on POSIX or `'C:/.../<new-home>/state'` on Windows. Leave the Web template's native config editor and settings enabled; do not use overlays or edit the patch again during the check.
+
+   ```yaml
+   - id: webserver
+     config:
+       host: 127.0.0.1
+       port: <port>
+   - id: dsh-superagent
+     config:
+       stateDir: '<absolute state path>'
+       runtimeMode: desktop
+   ```
+
+3. In the DSH terminal, change to that temporary `DSH_HOME` and start `dsh --profile superagent-mode-smoke --no-open` in the foreground. Wait for this launch to report listening on the chosen `127.0.0.1` port. The probe released the port, so stop if another process took it, binding fails, or you cannot confirm this is the intended profile and listener. Do not publish the printed authentication URL; these loopback management requests do not use it.
+
+   In the Node REPL, define the request helper and make the initial read:
+
+   ```js
+   const request = async (path, body) => {
+     const headers = { 'x-orchestrator-request': '1' }
+     if (body !== undefined) headers['content-type'] = 'application/json'
+     const res = await fetch(`http://127.0.0.1:${port}/orchestrator/api/${path}`, {
+       method: body === undefined ? 'GET' : 'PUT', headers, body: JSON.stringify(body),
+       redirect: 'error', signal: AbortSignal.timeout(10_000),
+     })
+     return { status: res.status, body: await res.json() }
+   }
+   const before = await request('runtime/mode'); before
+   ```
+
+   Continue only on HTTP 200 with `mode: "desktop"`, `writable: true`, and a non-empty string `revision`. On the wrong port or profile, or with `writable: false`, send no PUT; the check has not passed.
+
+4. Save `headless` with that initial revision:
+
+   ```js
+   const saved = await request('runtime/mode', { mode: 'headless', revision: before.body.revision }); saved
+   ```
+
+   Require HTTP 200 with `mode: "headless"`, `writable: true`, and a non-empty revision different from the initial one. Without restarting, run `await request('runtime')` and require HTTP 200 with `mode: "headless"`. Read the profile's `cordis.patch.yml` from disk and confirm that `dsh-superagent.config.runtimeMode` is now `headless`; a successful response alone is not proof of persistence.
+
+5. Stop only that foreground process with Ctrl+C and wait for it to exit and release the port. In the same terminal, run `dsh --profile superagent-mode-smoke --no-open` again with the same `DSH_HOME`, profile, patch, and state directory. Do not recreate the profile or relink the bundle. After confirming the new process owns the same loopback listener, run `const restarted = await request('runtime/mode'); restarted`. Require HTTP 200, `mode: "headless"`, `writable: true`, and a non-empty revision different from `saved.body.revision`.
+
+6. Attempt `await request('runtime/mode', { mode: 'desktop', revision: saved.body.revision })`. Use the revision returned by the successful save in step 4, not the initial desktop revision that was already stale before shutdown. Accept only HTTP 409 with `code: "runtimeModeConflict"`. Re-read `runtime/mode` (HTTP 200, still writable and `headless`, with the unchanged restart revision) and `runtime` (HTTP 200, `mode: "headless"`). Confirm the same profile patch still contains `runtimeMode: headless`, then stop only the smoke process.
+
+If a PUT times out or the process exits before its response, it may already have written the patch. Do not resend the old form. Read the actual mode and revision and inspect the patch; if the process exited, start the same profile without recreating it to read back its state. After reconciling, rerun the whole check in a new isolated home, profile and state directory. An interrupted attempt is not a pass.
+
+Record the candidate, platform, `dsh --version`, profile name and port, actual HTTP statuses and mode/revision comparisons before and after restart, and the on-disk mode after the save and rejected write. Omit private paths, authentication URLs and tokens. If the native sequence was not run, record **not run**; simulated tests or a build do not establish native persistence or restart behavior. This local check does not establish that a server stays running or that SSH access works.
+
 ### Headless access over SSH
 
 Keep the server profile's `webserver.host` at `127.0.0.1`. From the operator machine, forward the same port on local loopback to server loopback through an authenticated SSH connection:

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T06:34:57Z",
-  "updated_at": "2026-11-28T10:41:22Z",
+  "updated_at": "2026-11-29T06:58:29Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -41,9 +41,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "f57d2d1b45ad1df7d7433864e93da3ab20a7bc26ba2133c107e50ad5faba5d58",
-      "size": 127302,
-      "normalized_sha256": "f57d2d1b45ad1df7d7433864e93da3ab20a7bc26ba2133c107e50ad5faba5d58"
+      "sha256": "41885c02705d5ffbe3fd820ffb39490ed8785939daf4cd108d62579eed488be6",
+      "size": 127658,
+      "normalized_sha256": "41885c02705d5ffbe3fd820ffb39490ed8785939daf4cd108d62579eed488be6"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -149,9 +149,9 @@
     },
     "plugin/docs/006-deployment.md": {
       "role": "index",
-      "sha256": "381e5cf6b5ba4bb2fe756294c9d71a51d3b1ced53838457087b1b04132b739ad",
-      "size": 61828,
-      "normalized_sha256": "381e5cf6b5ba4bb2fe756294c9d71a51d3b1ced53838457087b1b04132b739ad"
+      "sha256": "846c73bba407b20fa5eb12122cc3c03f65c1586638f68925e9a31ded11cf4d22",
+      "size": 68264,
+      "normalized_sha256": "846c73bba407b20fa5eb12122cc3c03f65c1586638f68925e9a31ded11cf4d22"
     },
     "plugin/docs/007-architecture.md": {
       "role": "index",
@@ -191,9 +191,9 @@
     },
     "plugin/docs/013-development-verification.md": {
       "role": "index",
-      "sha256": "b0a486b5585cbfd5af5e58683f66a731337d91fd2c2b0130922ee2e0a5f72346",
-      "size": 37074,
-      "normalized_sha256": "b0a486b5585cbfd5af5e58683f66a731337d91fd2c2b0130922ee2e0a5f72346"
+      "sha256": "226e87b764599b0fdfaafd966f5d7c0ce76e48a2d83c3883b5e6f426f4b001ea",
+      "size": 39153,
+      "normalized_sha256": "226e87b764599b0fdfaafd966f5d7c0ce76e48a2d83c3883b5e6f426f4b001ea"
     },
     "plugin/docs/014-project-metering.md": {
       "role": "index",
@@ -245,9 +245,9 @@
     },
     "plugin/docs/022-panel-api.md": {
       "role": "index",
-      "sha256": "854ddf8d3c693e3eee0ab6b4100195c2b7f098b975ddccc6e18c3b22fea1221d",
-      "size": 18631,
-      "normalized_sha256": "854ddf8d3c693e3eee0ab6b4100195c2b7f098b975ddccc6e18c3b22fea1221d"
+      "sha256": "6c2e9573e58c1f8a16ef88141c1372bcee210d93da365ae732398db68e019980",
+      "size": 19003,
+      "normalized_sha256": "6c2e9573e58c1f8a16ef88141c1372bcee210d93da365ae732398db68e019980"
     },
     "plugin/examples/profile.cordis.patch.yml": {
       "role": "index",
@@ -693,6 +693,12 @@
       "size": 21888,
       "normalized_sha256": "c8a9021c5e0fea8b4863f4a7801f40ed215cc5af6a2ba37e0e806051ef7dc517"
     },
+    "plugin/scripts/worktree-preflight.sh": {
+      "role": "index",
+      "sha256": "d12fdaa616ea9ea37937d5a7b39227966da2c80a092576831e4a75b689b5f590",
+      "size": 9825,
+      "normalized_sha256": "d12fdaa616ea9ea37937d5a7b39227966da2c80a092576831e4a75b689b5f590"
+    },
     "plugin/skills/dsh-superagent-doc-tree/SKILL.md": {
       "role": "index",
       "sha256": "98348b9ec74ed1d6518fe6ae8c3147558bd655ab297ca0f47bde8010a36bb5cf",
@@ -731,9 +737,9 @@
     },
     "plugin/skills/dsh-worker-implement/SKILL.md": {
       "role": "index",
-      "sha256": "d37fbdb7ab2851a8a364b53c7caaf389c69892e02303e619db7c722879c25c13",
-      "size": 8160,
-      "normalized_sha256": "d37fbdb7ab2851a8a364b53c7caaf389c69892e02303e619db7c722879c25c13"
+      "sha256": "a72e81849ef58c5a53e6658857b62d0b3232520c8cd3ba271cfa614d2f44b8cd",
+      "size": 8394,
+      "normalized_sha256": "a72e81849ef58c5a53e6658857b62d0b3232520c8cd3ba271cfa614d2f44b8cd"
     },
     "plugin/skills/dsh-worker-tdd/SKILL.md": {
       "role": "index",
@@ -1019,9 +1025,9 @@
     },
     "plugin/src/app/runtime-mode.ts": {
       "role": "index",
-      "sha256": "dcec50e49b1d6dd3f4d756aa79b37a33c7346dcf00aec23c2fc713775c639323",
-      "size": 3662,
-      "normalized_sha256": "dcec50e49b1d6dd3f4d756aa79b37a33c7346dcf00aec23c2fc713775c639323"
+      "sha256": "70ee2066f6033fbfb8e5a287858d1d865dbef9fc30ceb5506196416fe47e1675",
+      "size": 3805,
+      "normalized_sha256": "70ee2066f6033fbfb8e5a287858d1d865dbef9fc30ceb5506196416fe47e1675"
     },
     "plugin/src/app/runtime.ts": {
       "role": "index",
@@ -2109,6 +2115,12 @@
       "size": 10673,
       "normalized_sha256": "3e40e12416bad3e3a5387cd8ba799ce06effdb136a4f04cb77cb0c0488fb5338"
     },
+    "plugin/tests/probes/worktree-preflight.sh": {
+      "role": "observe",
+      "sha256": "a0d05e85575c3a56255a4072a768cc71dfea57826f8fdd593529d29dd8523393",
+      "size": 1852,
+      "normalized_sha256": "a0d05e85575c3a56255a4072a768cc71dfea57826f8fdd593529d29dd8523393"
+    },
     "plugin/tests/project-work.spec.ts": {
       "role": "observe",
       "sha256": "818f76d3038d3d2ece21c474099d749610639e85ce3735934107a77af8f57253",
@@ -2177,9 +2189,9 @@
     },
     "plugin/tests/runtime.spec.ts": {
       "role": "observe",
-      "sha256": "17f5340ed6d1fe22afc474866d64433e3d18929b60bdb7eb7760505574fd5eac",
-      "size": 204642,
-      "normalized_sha256": "17f5340ed6d1fe22afc474866d64433e3d18929b60bdb7eb7760505574fd5eac"
+      "sha256": "6382e1e0f2dde5e7ca276c356469e5d5248d14df4117854ed1b98af7199a104d",
+      "size": 204697,
+      "normalized_sha256": "6382e1e0f2dde5e7ca276c356469e5d5248d14df4117854ed1b98af7199a104d"
     },
     "plugin/tests/service-script.spec.ts": {
       "role": "observe",

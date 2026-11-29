@@ -58,9 +58,11 @@ export async function saveRuntimeMode(ctx: Context, machine: Machine, mount: str
     }
     throw error
   }
-  const saved = runtimeModeView(ctx, machine, mount)
-  if (ctx.get('settings') !== settings || settings.documentPath !== document || saved.revision === null || saved.mode !== input.mode) {
+  // Cordis may wrap the same service anew on each lookup; bind readback to the profile document and running entry.
+  const active = ctx.get('settings')
+  const saved = describeMode(ctx, machine, active)
+  if (active?.documentPath !== document || saved.revision === null || saved.mode !== input.mode) {
     throw new Error('The saved runtime mode is not active in the current profile.')
   }
-  return saved
+  return publicMode(saved, mount, document)
 }

@@ -2,21 +2,31 @@
 
 ## Bind tools to the worktree
 
-Run `git rev-parse --show-toplevel` from the intended checkout before using repository indexes. Compare normalized physical directories, not path prefixes: an auxiliary worktree can be nested inside the main checkout.
+From the intended Git worktree root in Omp's Bash tool, run this read-only preflight with a known imported symbol:
 
-- **AOCI:** Before a normal full read, use the `aoci_overview` checkpoint (`check_only=true`) and compare the receipt's `runtime_repository_root` with the Git root. A host MCP server configured with `--repo` keeps that binding when the shell directory changes. If the root is missing or different, use the configured executable to start a separate stdio server as `aoci --repo "<git-root>" mcp`; do not reuse the old server's cursors or receipts. For a context-compaction refresh, confirm the explicitly bound root with `aoci --repo "<git-root>" status --json` and run the full refresh on that server, not a checkpoint in its place. Reject a receipt from another root.
-- **LSP:** Use an absolute path in the worktree for an initial definition or hover on a known symbol. `lsp status` saying `ready` does not prove the root. Check the reported checkout and resolve a returned definition to its Git worktree before trusting cross-file references or code actions. If the server indexes another checkout or cannot show a matching location, discard its results. Use CodeGraph and read the actual source in the verified worktree.
-- **CodeGraph fallback:** Run `codegraph status` there and verify `Project` and `Pending Changes`. Initialize an absent index with `codegraph init` in that worktree; run `codegraph sync` when it reports pending changes. If its root still differs, use searches scoped to the verified worktree and read the matching files directly. Never edit or commit `.codegraph/` files.
+```sh
+source plugin/scripts/worktree-preflight.sh plugin/src/app/runtime-mode.ts 4 runtimeModeOf
+```
+
+Pass the pinned base as the optional fourth argument; otherwise `base` is the starting `HEAD`, not a Ticket's recorded base. Check the reported physical root, branch, HEAD, base and each tool result. A successful command means the report ran, not that every tool is bound. Compare physical directories, not path prefixes: an auxiliary worktree can be nested inside the main checkout.
+
+- **AOCI:** Trust only a receipt with a matching `runtime_repository_root`. The Host MCP server keeps its binding when the shell directory changes. If the checkpoint has no root or a different root, start the configured executable as `aoci --repo "<git-root>" mcp`; do not reuse the other server's cursors or receipts. For a context-compaction refresh, confirm the explicit root with `aoci --repo "<git-root>" status --json`, then run full Overview and attestation on that server. The preflight checkpoint is not this refresh.
+- **LSP:** An absolute-path definition or hover must resolve to this worktree and have no wrong-checkout diagnostic. `lsp status` saying `ready` is not evidence. When binding fails, skip further LSP probes for this worktree in the current run. Use CodeGraph if its index is current and bound, or read the verified worktree's source.
+- **CodeGraph:** Use `codegraph init` in the verified worktree for an absent index, or `codegraph sync` for pending changes. Use results only after the index reports the exact root and is current. If CodeGraph cannot establish both, read source scoped to that worktree. Do not edit or commit `.codegraph/` files.
+
+When changing this preflight, run `bash plugin/tests/probes/worktree-preflight.sh` from the worktree root in standalone Bash (Git Bash on Windows). The probe substitutes tool responses, which Omp's Bash builtins would override. It checks positive binding and refusal for wrong, unproven and pending results.
 
 ## Locate and test the change
 
 Start with the ticket's acceptance criteria and prerequisites. Follow the repository's `DOCS.md` to the owner of the changed behavior. Read the cited spec sections and the related source and tests; broaden the search only if those references cannot answer a question.
 
+For lightweight exploration, assign one open question and pin the worktree and base. Return the owning module, existing public check and evidenced gap (or no gap) as soon as they are known. Continue only on a named blocker.
+
 Before dispatching slices, name their focused checks in the handoff. For recovery or retry, name the interruption and the observable results on each side, including any external write completed before its receipt. The integration owner runs the selected checks from `plugin/`. On Windows schedule one `pnpm test` runner at a time across checkouts for the same account. `Vitest has not started` reports gate wait time, not test time. The wrapper times out after 30 minutes; the waiter PID is not the holder's PID.
 
 Set the command timeout using the most recent duration for that check on the platform, with room for slower runs. Count a red only when the runner reaches the expected failing assertion; a compile or setup failure means the seam has not run.
 
-With the repository's Vitest configuration, a one-shot run with an explicit file or test-name filter exits nonzero if no tests are found or all cases are skipped. Use the named case and executed/skipped counts as evidence; a zero exit alone does not prove every intended case ran.
+The one-shot Vitest gate rejects an explicit filter that runs no cases. A multi-file run can still pass while all cases in one file are skipped. Use `--reporter=verbose` when the summary omits case names. On the candidate SHA, record the test file, exact executed case names, observed outcomes and executed/skipped counts. Record each intended but unexecuted check as `not_run` even if the command exited zero.
 
 | Change | Existing checks |
 | --- | --- |
@@ -24,9 +34,10 @@ With the repository's Vitest configuration, a one-shot run with an explicit file
 | Source imports or import boundary gate | `pnpm check:imports` on the current sources; when changing the gate itself, also run `pnpm test tests/import-boundaries.spec.ts`. |
 | Session tool, resource or model-facing schema | Run `pnpm test:session-tools` as soon as the first changed tool or prompt is callable, then before the full check. It exercises public behavior, role boundaries, response and prompt budgets, and prompt contracts. |
 | Management HTTP route, Ticket detail or shared view | `pnpm test tests/http.spec.ts`; include affected panel checks for visible changes. For `mainline` in the Ticket response, also run the Mainline queue check below. |
+| Native profile mode or revision handling | `pnpm test tests/runtime.spec.ts -t 'runtime mode'` for the route and conflicts. Use the separate [native runtime mode smoke check](006-deployment.md#native-runtime-mode-smoke-check) for real profile persistence and restart. |
 | Bundled skill or prompt registration | `tests/prompts.spec.ts`, `tests/model-surface.spec.ts`, `tests/tools.spec.ts` and `tests/panel-prompts.spec.tsx` for role scope, resource inventory and settings labels |
 | Prompt text or built-in delivery guidance | `tests/cards.spec.ts` for prompt contracts and budgets, plus the registration checks above when the mounted surface changes |
-| Doc Tree routes, numbered documents or committed-candidate inspection | `tests/docs.spec.ts` for navigation and source/test indexing; also `tests/doc-tree.spec.ts` when changing the candidate checker |
+| Doc Tree routes, numbered documents or committed-candidate inspection | Index new numbered leaves from `plugin/DOCS.md`. Numbered pages link only to earlier numbered leaves; cite forward or non-numbered Markdown paths in inline code. Run `pnpm test tests/docs.spec.ts` with the first documentation slice; add `tests/doc-tree.spec.ts` when changing the candidate checker. |
 | Pause, retry or recovery | Run `pnpm test:recovery` for Plan, runtime-concurrency and runtime-crash behavior; for a deployed headless host, record the [live connection smoke check](006-deployment.md#live-headless-connection-smoke-check) separately. |
 | Stage 2 authorization or recovery | `pnpm test tests/maintenance-recovery.spec.ts` checks the Hub inbox and native-history interruption points and the in-flight Feishu authorization changes without replaying Git delivery. |
 | Mainline queue or write permissions | `pnpm test tests/mainline-queue.spec.ts tests/mainline-git.spec.ts`; verify live server enforcement separately with [Verify queue-only writes on GitHub](006-deployment.md#verify-queue-only-writes-on-github). |
@@ -48,6 +59,8 @@ After restart, a replayed Hub notice does not imply the Worker has reclaimed its
 ## Worker implementation and test evidence
 
 For an authorized implementation Ticket, the Worker loads `dsh-worker-implement` before editing. Read `ticket/<id>` with `orchestrator_read` to confirm the verified worktree and pinned base. Keep edits and checks in that worktree.
+
+For local implementation of this plugin (including Omp's `implement`), select checks here. Separate a reproduced behavior red, the focused green on the candidate and the required CI checks. A failure first observed after implementing the change is not red evidence. Use the same evidence format in the handoff if the native Worker tool is unavailable.
 
 1. Load `dsh-worker-test-scope`. Start with the Ticket's acceptance criteria and the diff from the pinned base. Locate the public entry that exposes the behavior, the existing runner and its focused and full-suite commands. Identify required CI separately.
 2. Load `dsh-worker-tdd` for each changed behavior. Reproduce the expected failure through the authorized public entry on a reproducible red revision. Use an existing regression check when it already reaches the failing assertion. Otherwise add or extend a check and pin its test-only red commit. Confirm that the runner reached the assertion and record the revision, working directory, exact command, failure output and exit status. A setup failure, skipped case or empty run leaves red unverified.
@@ -72,7 +85,7 @@ Only the active Worker for the Ticket can call `orchestrator_test_evidence`. It 
 | `candidate` | The full lowercase commit SHA of the candidate. |
 | `scope` | `focused`, `consumers` or `full`. |
 | `reason` | Why the selected scope covers the current diff and its affected consumers. |
-| `checks` | A list of `{directory, command, status, observed}` records. Give the working directory relative to the worktree, the exact command, and what was observed. Use `passed`, `failed`, `not_run`, `pending` or `cancelled` for `status`. |
+| `checks` | A list of `{directory, command, status, observed}` records for `candidate`. Give the worktree-relative working directory, the exact command and actual observations. For test runs, include the file and exact case names that ran. Use `passed`, `failed`, `not_run`, `pending` or `cancelled` for `status`. |
 | `red` | An array of `{revision, directory, command, observed}` records for reproducible red runs. Use `[]` if a required red is unavailable and `null` if the change requires no red. Name the full revision, worktree-relative directory, exact command and observed assertion failure. |
 
 The result identifies the candidate and pinned base and has `source` set to `worker`. It returns `failed` when a check is reported as failed. It returns `reported_passed` when the Worker reports at least one check and all listed checks passed, and either no red was required or a nonempty red list has a matching candidate check for each command and directory. All other cases return `unverified`. The tool verifies Git identity; the Worker supplies run observations and scope rationale. A reported pass does not establish adequate coverage or replace required CI.
@@ -121,6 +134,8 @@ The script reads the supplied file (up to 64 MiB), writes only the filtered JSON
 The output keeps skill names and call/result sequence references, fixture assertion outcomes, revision stamps, runner exits, and the candidate tool's separate `worker_reported` fields. `runner_exit` comes from the shell wrapper recorded in the result; the pinned host emits a separate nonzero exit marker on red and no exit marker on success. A missing marker is not an observed zero. No raw stdout/stderr, Worker rationale or observations, paths, model prompts, or unrelated history are included. This is a filtered record supplied by the operator, **not attestation**, proof of active authorization now, or independent proof that commands were truthful or a diff is adequately tested. Keep the Harness version/model, scope reason, recovery/refusal references, reports, matching PR heads and required CI links in the private smoke record or PR as appropriate, outside the Doc Tree.
 
 ## Pin the candidate and review
+
+**Shared state:** When HTTP and Hub read the same changing state, exercise one transition in the first runnable slice before widening the interfaces. Use both public entries to observe the state before and after, and replay a request from before the change. For example: read page one, close the Ticket, reject its old continuation, then start again and compare the Hub result with HTTP. Assert what each consumer sees, including the replay result, not only that the write succeeded.
 
 1. Finish writes for the first runnable slice, commit it, and pin the actual full lowercase base and candidate SHAs. Choose evidence mode before dispatch. For a Worker Ticket, delegate both lanes in one parallel round to native Worker child Sessions eligible for `orchestrator_review_submit`; give both the same pair and require each to load `dsh-worker-code-review`. Give `standards` the repository guidance and Doc Tree sources; give `spec` the ticket, specification and acceptance criteria. The parent supplies a concise index from `git diff --name-status <base>...<candidate>`, plus only necessary source files or changed evidence references, never the full diff.
 2. Each reviewer independently verifies the exact base and candidate SHAs against the commits, confirms the candidate is still current and clean for the review, inspects the commit list and fetches the necessary `git diff <base>...<candidate>` and complete relevant files. A mismatch or candidate movement blocks the review. The exact first-message marker for each Worker lane remains `DSH_REVIEW_ASSIGNMENT: {"axis":"standards|spec","base":"<base>","candidate":"<candidate>","generation":<generation>}`, using that reviewer's assigned axis and actual values. A native reviewer submits its own conclusion with `orchestrator_review_submit`, which binds the actual Session and ticket base. A local reviewer without this tool returns the pinned pair, axis, basis, conclusion, blockers and unverified items as text; label it local feedback, not a submitted lane. Local feedback never replaces either Worker submission.

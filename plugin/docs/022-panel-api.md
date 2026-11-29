@@ -117,6 +117,10 @@ An executor save returns `{saved: true, revision, policy_changed, restarting, co
 
 Pass the opaque `revision` exactly as returned by `GET runtime/mode`; do not substitute a project or native numeric revision. It binds the native revision to this profile and mount. `409 runtimeModeConflict` means the revision is stale or belongs to a different mount. `409 runtimeModeReadOnly` means there is no writable native profile field for this mount. `409 switching` fences an active mount transition. The host editor rechecks its own revision and configuration entry before applying the original field. Changing the mode changes what this host reports; it does not launch or move a process. In desktop mode, closing the host or suspending the computer pauses work and listeners. Continuous headless operation requires [server deployment](006-deployment.md#start-and-stop).
 
+A successful save returns the mode read back from the same profile document and active plugin entry. If verification fails after the write, read the active mode and revision before deciding whether to retry.
+
 ## Verification
 
 From `plugin/`, target [management HTTP](../tests/http.spec.ts), [Plan/Hub parity](../tests/plans.spec.ts), [Git snapshot isolation](../tests/panel-doc-tree.spec.ts), [closed Ticket evidence](../tests/mainline-queue.spec.ts), [Hub Actions evidence](../tests/tools.spec.ts), [runtime and profile revision](../tests/runtime.spec.ts), [Feishu confirmation](../tests/topic-binding.spec.ts), and [Doc Tree navigation](../tests/docs.spec.ts). The simulated host and repository fixtures do not verify a real user's credentials, remote host uptime, or a production release.
+
+Use the separate [native runtime mode smoke check](006-deployment.md#native-runtime-mode-smoke-check) for profile persistence and restart on a real DSH Web host.

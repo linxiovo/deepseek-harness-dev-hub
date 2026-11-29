@@ -40,3 +40,4 @@
 | 019 配置确认 | 受信 Feishu 与管理 API 共用的项目设置提案、审批、版本、状态和拒绝契约 | [docs/019-confirmed-settings.md](docs/019-confirmed-settings.md) |
 | 020 空闲巡检 | 独立检查授权、限定版本只读会话、额度、发现待办与独立修复批准 | [docs/020-idle-inspection.md](docs/020-idle-inspection.md) |
 | 021 轻量查询 | 代码检索、Doc Tree 定位和状态摘要的只读会话接口与模型路由 | [docs/021-lightweight-lookup.md](docs/021-lightweight-lookup.md) |
+| 022 面板 API | 前后端接口：安装、多项目、计划 DAG 与证据、文档版本、计量和配置保存 | [docs/022-panel-api.md](docs/022-panel-api.md) |

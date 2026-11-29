@@ -77,7 +77,7 @@ import { INSPECTION_PRESET, PLANNER_PRESET, ROUTER_PRESET, Sessions, splitterSes
 import { HubAuthority } from './hub-authority.ts'
 import { bindRequiredChecks, Settings } from './settings.ts'
 import { sourceContextOf, type SourceContextDeps } from './source-context.ts'
-import { approveMainline, authorizeMainline, inspectFormalDelivery, type ResourceHost } from './resources.ts'
+import { approveMainline, authorizeMainline, inspectFormalDelivery, ticketActionsEvidence, ticketDeliveryEvidence, type ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { plannerTools, type PlannerToolsHost } from './tools/planner.ts'
 import { splitterTools, type SplitterToolsHost } from './tools/splitter.ts'
@@ -356,6 +356,7 @@ export class Runtime extends Service implements SourceHost {
         } })
       this.executor = new DshExecutor({ context: ctx, commands, get engine() { return runtime.engine }, store, effects,
         health: board.claim('worker'), machine: projectMachine, lifetime: this.lifetime, sessions, closing: () => this.closing(),
+        projectWorkspace: project?.workspace,
         credentialBlocked: ticketId => attention.blocked(ticketId),
         planControlBlocked: ticketId => planControl.blocksWorker(ticketId),
         controlDrained: (ticketId, assignmentId) => planControl.stopped(ticketId, assignmentId),
@@ -912,6 +913,9 @@ export class Runtime extends Service implements SourceHost {
     return { store, sources, prompts, sessions, settings, engine, executor, health, machine, get masterId() { return runtime.masterId }, sourceLinks, projectMeter, installation,
       attention: this.attention, runLimits: this.runLimits, planIntegration: this.planIntegration,
       inspection: this.inspection,
+      plans: this.plans, planRead: this.toolHost,
+      ticketDeliveryEvidence: id => ticketDeliveryEvidence(this.toolHost.resources, id, this.lifetime),
+      ticketActionsEvidence: (id, commit) => ticketActionsEvidence(this.toolHost.resources, id, commit, this.lifetime),
       verifyProjectBinding: async () => { await installation.validateWorkspace() },
       planArtifact: async id => {
         const view = this.planIntegration.view(id)

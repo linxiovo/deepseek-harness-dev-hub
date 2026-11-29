@@ -78,6 +78,8 @@ The main Session reads the flow with `orchestrator_read`:
 
 These are main-Session resources, so a Worker Session is refused. A planner's own `orchestrator_read` accepts only its two matching resources while its handoff is `planning`.
 
+The panel reads in `022-panel-api.md#plan-graph` use the same projected state and role counts; the HTTP filter does not change Plan totals.
+
 ## Durable planning
 
 `Planning` (`src/app/planning.ts`) handles the `planning` effect. It ignores `awaiting` and `specified` handoffs, rejects a payload whose id differs from its key, and defers while processing is paused or the Runtime is stopping. For a `confirmed` handoff it calls `begin` before creating the Session.

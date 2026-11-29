@@ -154,7 +154,7 @@ Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) t
 | `planVerification` | no | Full regression workflow and artifact identity for a registered project; see `017-plan-integration.md` for its dispatch, job and artifact contract |
 | `planRelease` | no | Separate operator-managed release adapter, exact authorized environment/target/scope and controlled credential-provider URL; see `017-plan-integration.md`. It is not the full-regression workflow and receives no credentials in arguments |
 
-After the first start, edit volatile machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Manager. Limits apply without restart. Set `stateDir`, `runtimeMode`, `credentialChecks`, `planVerification` and `planRelease` in the profile configuration; they are not volatile. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
+After the first start, edit volatile machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Manager. Limits apply without restart. `runtimeMode` also applies live; see `022-panel-api.md#runtime-mode` for saving it against the native profile revision. Set `stateDir`, `credentialChecks`, `planVerification` and `planRelease` in the profile configuration; they are not volatile. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
 
 ## Start and stop
 
@@ -196,6 +196,88 @@ Each profile stores logs and control files under `.artifacts/`:
 Open the URL printed in the log, then choose **Superagent** in the sidebar.
 
 During a local Harness UI smoke check, if the UI reports `dsh web authentication required; reopen the URL printed by dsh web`, the operator must reopen and authenticate through the exact URL printed by the current launch before starting the task. The agent pauses instead of bypassing authentication; never continue a task unauthenticated. A restart invalidates an earlier login URL, and a project or repository link does not grant or replace authentication. Do not paste the authentication query string into a task, transcript, log or ticket.
+
+### Native runtime mode smoke check
+
+Use the already-built candidate from [Install](#install) and its DSH prerequisites (`0.2.1-rc.3` is the reference version; any other version must satisfy `engines.dsh`). This check needs no GitHub account, Feishu bot, model, or registered project. Use a fresh native Web profile backed by its own writable patch file, not the built-in `headless` profile or an existing installation. The API contract is in `022-panel-api.md#runtime-mode`.
+
+1. From the candidate checkout root, repeat only the profile creation and bundle link from [Install](#install), under a new temporary `DSH_HOME`. Use a dedicated terminal and stop if any setup command fails.
+
+   POSIX:
+
+   ```sh
+   DSH_HOME=$(mktemp -d) && export DSH_HOME &&
+     dsh --profile superagent-mode-smoke --from-default-profile web --dump-config >/dev/null &&
+     dsh plugin --profile superagent-mode-smoke add "link:$PWD/plugin"
+   ```
+
+   Windows PowerShell (check that each `dsh` command exits with code 0 before continuing):
+
+   ```powershell
+   $homePath = Join-Path ([IO.Path]::GetTempPath()) ('superagent-mode-' + [guid]::NewGuid())
+   $env:DSH_HOME = (New-Item -ItemType Directory -Path $homePath -ErrorAction Stop).FullName
+   dsh --profile superagent-mode-smoke --from-default-profile web --dump-config > $null
+   $bundle = (Resolve-Path plugin).Path -replace '\\', '/'
+   dsh plugin --profile superagent-mode-smoke add "link:$bundle"
+   ```
+
+2. In a second terminal, open the Node.js REPL (`node`) and pick a free loopback port. Keep the REPL open through the restart so it retains both the port and the revisions:
+
+   ```js
+   const probe = require('node:net').createServer()
+   await new Promise((resolve, reject) => probe.once('error', reject).listen(0, '127.0.0.1', resolve))
+   const { port } = probe.address()
+   await new Promise((resolve, reject) => probe.close(err => err ? reject(err) : resolve()))
+   port
+   ```
+
+   In the new home, edit only `profiles/superagent-mode-smoke/cordis.patch.yml`. Set the port to the number just printed, and use a fresh, absolute state directory under that same temporary home. Replace the placeholders below, using a single-quoted absolute path such as `'/tmp/<new-home>/state'` on POSIX or `'C:/.../<new-home>/state'` on Windows. Leave the Web template's native config editor and settings enabled; do not use overlays or edit the patch again during the check.
+
+   ```yaml
+   - id: webserver
+     config:
+       host: 127.0.0.1
+       port: <port>
+   - id: dsh-superagent
+     config:
+       stateDir: '<absolute state path>'
+       runtimeMode: desktop
+   ```
+
+3. In the DSH terminal, change to that temporary `DSH_HOME` and start `dsh --profile superagent-mode-smoke --no-open` in the foreground. Wait for this launch to report listening on the chosen `127.0.0.1` port. The probe released the port, so stop if another process took it, binding fails, or you cannot confirm this is the intended profile and listener. Do not publish the printed authentication URL; these loopback management requests do not use it.
+
+   In the Node REPL, define the request helper and make the initial read:
+
+   ```js
+   const request = async (path, body) => {
+     const headers = { 'x-orchestrator-request': '1' }
+     if (body !== undefined) headers['content-type'] = 'application/json'
+     const res = await fetch(`http://127.0.0.1:${port}/orchestrator/api/${path}`, {
+       method: body === undefined ? 'GET' : 'PUT', headers, body: JSON.stringify(body),
+       redirect: 'error', signal: AbortSignal.timeout(10_000),
+     })
+     return { status: res.status, body: await res.json() }
+   }
+   const before = await request('runtime/mode'); before
+   ```
+
+   Continue only on HTTP 200 with `mode: "desktop"`, `writable: true`, and a non-empty string `revision`. On the wrong port or profile, or with `writable: false`, send no PUT; the check has not passed.
+
+4. Save `headless` with that initial revision:
+
+   ```js
+   const saved = await request('runtime/mode', { mode: 'headless', revision: before.body.revision }); saved
+   ```
+
+   Require HTTP 200 with `mode: "headless"`, `writable: true`, and a non-empty revision different from the initial one. Without restarting, run `await request('runtime')` and require HTTP 200 with `mode: "headless"`. Read the profile's `cordis.patch.yml` from disk and confirm that `dsh-superagent.config.runtimeMode` is now `headless`; a successful response alone is not proof of persistence.
+
+5. Stop only that foreground process with Ctrl+C and wait for it to exit and release the port. In the same terminal, run `dsh --profile superagent-mode-smoke --no-open` again with the same `DSH_HOME`, profile, patch, and state directory. Do not recreate the profile or relink the bundle. After confirming the new process owns the same loopback listener, run `const restarted = await request('runtime/mode'); restarted`. Require HTTP 200, `mode: "headless"`, `writable: true`, and a non-empty revision different from `saved.body.revision`.
+
+6. Attempt `await request('runtime/mode', { mode: 'desktop', revision: saved.body.revision })`. Use the revision returned by the successful save in step 4, not the initial desktop revision that was already stale before shutdown. Accept only HTTP 409 with `code: "runtimeModeConflict"`. Re-read `runtime/mode` (HTTP 200, still writable and `headless`, with the unchanged restart revision) and `runtime` (HTTP 200, `mode: "headless"`). Confirm the same profile patch still contains `runtimeMode: headless`, then stop only the smoke process.
+
+If a PUT times out or the process exits before its response, it may already have written the patch. Do not resend the old form. Read the actual mode and revision and inspect the patch; if the process exited, start the same profile without recreating it to read back its state. After reconciling, rerun the whole check in a new isolated home, profile and state directory. An interrupted attempt is not a pass.
+
+Record the candidate, platform, `dsh --version`, profile name and port, actual HTTP statuses and mode/revision comparisons before and after restart, and the on-disk mode after the save and rejected write. Omit private paths, authentication URLs and tokens. If the native sequence was not run, record **not run**; simulated tests or a build do not establish native persistence or restart behavior. This local check does not establish that a server stays running or that SSH access works.
 
 ### Headless access over SSH
 
@@ -256,17 +338,17 @@ Send requests to `http://127.0.0.1:<port>/orchestrator/api/` with `x-orchestrato
 
 API saves have the panel's permissions, including execution settings the main Session cannot edit. Managed GitHub identity and project binding are not editable through settings saves. See `012-project-runtime.md` for the installation routes, project-scope contract, and error shapes. Confirmed-settings proposals and approvals use `POST /orchestrator/api/settings-confirmations`, `GET /orchestrator/api/settings-confirmations/:id` and `POST /orchestrator/api/settings-confirmations/:id/approve` in addition to the public API listed here; see `019-confirmed-settings.md`.
 
-Agents may rely on these routes and fields. The other routes in `src/app/api.ts` serve the panel and change with it.
+Agents may rely on the routes and fields documented here and in `022-panel-api.md`. Undocumented routes in `src/app/api.ts` serve the current panel and can change with it.
 
 | Request | Answer |
 | --- | --- |
 | `GET state` | Host startup and mounted-project health: `setup`, with `problem` and `feishuProblem`, each `null` or a setup problem with `place`, `code`, `values` and `detail`, and `accounts` once setup resolved them; `health`, an entry per part, below, with `state` (`starting`, `ready`, `paused` or `error`), `detail` and `at`; `load`, the Executor Sessions `running`, the Tickets `queued` and `maxWorkers`; `paused`; and `masterId` |
-| `GET settings` | `blocks`: `policy`, `eval` and `executor`, each with its `value` and its `revision`; `sources`: the Source instances, each with `id`, `kind`, `installed`, its block's `value`, `{"enabled": …, "config": {…}}`, and `revision`, its kind's form, and its setup `problem` when it has one; `policyVersion`; and `environment`, the execution environment's `root` and `variables` |
+| `GET settings` | `blocks`: `policy`, `eval` and `executor`, each with its `value` and its `revision`; `sources`: the Source instances, each with `id`, `kind`, `installed`, its block's `value`, `{"enabled": …, "config": {…}}`, and `revision`, its kind's form, and its setup `problem` when it has one; `policyVersion`; `runLimitConfiguration` (see `016-run-limits.md`); and `environment`, the execution environment's `root` and `variables` |
 | `GET topic-binding`, `POST topic-binding`, `POST topic-binding/unbind` | Inspect, bind or disconnect the selected project's Feishu destination. These routes always require the mounted project scope; `009-handoff.md` describes the request, participant grants and reply format. |
 | `GET attention/summary`, `GET attention/credentials/<id>`, `POST attention/credentials/<id>/verify` | Read scoped Plan attention and invoke a trusted test-account verification. All three require the mounted project header; verification accepts only `{}`. See `015-scoped-attention.md`. |
 | `GET sources` | Each Source's status: `state` (`missing`, `off`, `error`, `setup`, `starting`, `paused` or `ready`), the `health` of its parts, its setup `problem`, the last day's `stats`, the Triggers it `filtered` in that day, and the messages it `dropped` in that day, newest drop first, each with its `channel`, `preview`, `ticket` (`id` and `title`) when it was for one, its `thread` when the store has it, and `dropped.at` and `dropped.reason`, `channelGone` or `channelIgnored` |
 | `GET tickets/<id>` | The Ticket page: stage and actions, Mandate, Inputs, Threads and Assignments, and its `execution` with `name`, `directory`, `repository`, `worktree`, `branch`, `base` (`ref` and `sha`), `session`, `active_writer` and `preparation` with its `reason`. A legacy Ticket omits the facts it never recorded |
-| `PUT settings/<block>` with `{"value": …, "revision": n}` | Saves one block: `saved`, the block's new `revision`, `policy_changed` and `restarting`. `value` is the whole block, as `GET settings` holds it; a missing key takes its default |
+| `PUT settings/<block>` with `{"value": …, "revision": n}` | Saves one block and returns `saved`, its current `revision`, `policy_changed`, `restarting`, and `context_delivery` (`injected` or `pending`). `value` is the whole block, as `GET settings` holds it; a missing key takes its default. A no-op can retain the revision. |
 | `POST executor/pause` with `{"paused": true}` or `false` | Pauses or resumes processing: `paused` |
 | `POST setup/check` | Retries setup or pending project recovery by restarting dsh-superagent: `{restarting: true}`. Refused when there is nothing to fix |
 | `POST policy-sync/<source id>` | Syncs that Source's allowed list now: `policy`, the Source's part as saved |

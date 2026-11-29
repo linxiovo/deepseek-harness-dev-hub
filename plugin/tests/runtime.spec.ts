@@ -1,11 +1,13 @@
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import { SettingsConflictError, type SettingsDescriptor, type SettingsForms } from '@deepseek-ai/dsh-settings'
 import { ToolRuntime, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { delimiter, join } from 'node:path'
+import { setImmediate as waitForImmediate } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { Runtime } from '../src/app/runtime.ts'
@@ -17,7 +19,7 @@ import { gitEnv, gitRepository, type GitRepository } from './fixtures/git.ts'
 import { evalsHealth } from '../src/app/views/overview.ts'
 import { mandateInstructions } from '../src/executor/dsh.ts'
 import { developmentModels, reference, testMachine } from './fixtures/deployment.ts'
-import type { Machine } from '../src/deployment.ts'
+import { Config, type Machine, type RuntimeMode } from '../src/deployment.ts'
 import { SCHEMA_VERSION, Store } from '../src/app/store.ts'
 import { TextCache } from '../src/app/cache.ts'
 import { KV } from '../src/kv.ts'
@@ -57,7 +59,7 @@ let http: HttpHandler
 async function api(method: string, path: string, body?: unknown, projectId?: string): Promise<{ status: number; body: unknown }> {
   let status = 0, text = ''
   const req = { method, url: `/orchestrator/api/${path}`, headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1',
-    'x-orchestrator-project-id': projectId }, async *[Symbol.asyncIterator]() { if (body !== undefined) yield JSON.stringify(body) } }
+    'x-orchestrator-project-id': projectId, ...(body !== undefined && { 'content-type': 'application/json' }) }, async *[Symbol.asyncIterator]() { if (body !== undefined) yield JSON.stringify(body) } }
   await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
   return { status, body: JSON.parse(text) }
 }
@@ -179,7 +181,7 @@ function seed(store: Store, accounts: Accounts = {}): void {
   store.saveSettings(SettingsSchema.parse({ ...settings, sources: { ...others, github: { enabled: true, config: { repository: 'acme/widgets', cli: AGENT(), ...accounts.github } }, ...feishu ? { feishu: { enabled: true, config: feishu } } : {} } }))
 }
 let restarts: ReturnType<typeof vi.fn<() => void>>
-async function restart(machine: Partial<Machine> = {}, accounts: Accounts = {}): Promise<Runtime> {
+async function restart(machine: Partial<Machine> = {}, accounts: Accounts = {}, bind?: (ctx: Context) => void): Promise<Runtime> {
   const writers = runtime.lifetime.aborted ? [] : runtime.store.tickets.list().filter(ticket => ticket.execution?.active_writer).map(ticket => ticket.id)
   await runtime.stop()
   const store = new Store(join(directory, 'orchestrator.sqlite'))
@@ -189,6 +191,7 @@ async function restart(machine: Partial<Machine> = {}, accounts: Accounts = {}):
   store.close()
   const ctx = new Context()
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
+  bind?.(ctx)
   runtime = new Runtime(ctx, testMachine({ stateDir: directory, ...machine }), restarts)
   return runtime
 }
@@ -339,6 +342,105 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true })
 })
 vi.setConfig({ testTimeout: 30_000 })
+
+it('reports the effective runtime mode as read-only without native profile settings', async () => {
+  await (await restart({ runtimeMode: reference<RuntimeMode>('headless') })).ready
+  const current = { status: 200, body: { mode: 'headless', revision: null, writable: false } }
+  expect(await api('GET', 'runtime/mode')).toEqual(current)
+  expect(await api('PUT', 'runtime/mode', { mode: 'desktop', revision: '0'.repeat(64) }))
+    .toMatchObject({ status: 409, body: { code: 'runtimeModeReadOnly' } })
+  expect(await api('GET', 'runtime/mode')).toEqual(current)
+  expect(await api('GET', 'runtime')).toMatchObject({ status: 200, body: { mode: 'headless' } })
+})
+
+it('saves runtime mode once against the native profile revision and reads it back after restart', async () => {
+  const ns = 'dsh-superagent' as SettingsDescriptor['ns']
+  const profile: { runtimeMode: RuntimeMode; revision: number } = { runtimeMode: 'desktop', revision: 42 }
+  let liveMode = reference(profile.runtimeMode)
+  const describe = vi.fn<SettingsForms['describe']>(() => [{ ns, revision: profile.revision,
+    value: { runtimeMode: profile.runtimeMode }, schema: Config.toJSON(), applies: 'live', autoGenerate: false }])
+  const persist: SettingsForms['mutate'] = async (entry, ops, expectedRevision) => {
+    const [op] = ops
+    expect(entry).toBe(ns)
+    expect(ops).toHaveLength(1)
+    expect(op?.path).toEqual(['runtimeMode'])
+    if (op?.op !== 'set' || (op.value !== 'desktop' && op.value !== 'headless') || expectedRevision === undefined) {
+      throw new Error('Expected a versioned native runtime mode edit')
+    }
+    // Let the other HTTP request arrive before the profile compares and commits the revision.
+    await waitForImmediate()
+    if (expectedRevision !== profile.revision) throw new SettingsConflictError(ns, expectedRevision, profile.revision)
+    profile.revision++
+    profile.runtimeMode = op.value
+    liveMode.set(op.value)
+  }
+  const mutate = vi.fn(persist)
+  const documentPath = join(directory, 'cordis.patch.yml')
+  const bind = (ctx: Context) => {
+    ctx.reflect.provide('settings', { [Service.tracker]: { associate: 'settings' }, writable: true, documentPath, describe, mutate })
+    ctx.reflect.provide('configEditor', { documentPath, entries: () => [{ fiber: ctx.fiber, options: { id: ns } }] })
+  }
+  await (await restart({ runtimeMode: liveMode }, {}, bind)).ready
+
+  const save = (mode: RuntimeMode, revision: string, projectId?: string) => api('PUT', 'runtime/mode', { mode, revision }, projectId)
+  const readMode = async () => {
+    const current = await api('GET', 'runtime/mode')
+    expect(current.status).toBe(200)
+    return current.body as ApiResponse<'GET runtime/mode'>
+  }
+  const initial = await readMode()
+  expect(initial).toMatchObject({ mode: 'desktop', revision: expect.any(String), writable: true })
+  const originalRevision = initial.revision!
+  expect(describe).toHaveBeenCalledWith({ redactSecrets: true })
+  for (const invalid of [{ mode: 'server', revision: originalRevision }, { mode: 'headless' },
+    { mode: 'headless', revision: `${originalRevision.slice(0, 63)}\n` },
+    { mode: 'headless', revision: originalRevision, projectId: 'another-project' }]) {
+    expect(await api('PUT', 'runtime/mode', invalid)).toMatchObject({ status: 400 })
+  }
+  expect(await save('headless', originalRevision, 'another-project')).toMatchObject({ status: 409, body: { code: 'staleProject' } })
+  expect(mutate).not.toHaveBeenCalled()
+  expect(profile).toEqual({ runtimeMode: 'desktop', revision: 42 })
+
+  const writes = await Promise.all([save('headless', originalRevision), save('headless', originalRevision)])
+  const saved = await readMode()
+  expect(saved).toMatchObject({ mode: 'headless', revision: expect.any(String), writable: true })
+  expect(saved.revision).not.toBe(originalRevision)
+  expect(writes.map(reply => reply.status).sort()).toEqual([200, 409])
+  expect(writes).toContainEqual({ status: 200, body: saved })
+  expect(mutate).toHaveBeenCalledWith(ns, [{ op: 'set', path: ['runtimeMode'], value: 'headless' }], 42)
+  expect(profile).toEqual({ runtimeMode: 'headless', revision: 43 })
+  expect(await api('GET', 'runtime')).toMatchObject({ status: 200, body: { mode: 'headless' } })
+  expect(await save('desktop', originalRevision)).toMatchObject({ status: 409, body: { code: 'runtimeModeConflict' } })
+  expect(profile).toEqual({ runtimeMode: 'headless', revision: 43 })
+
+  mutate.mockImplementationOnce((...args) => {
+    // An independent native form edit lands after the route has read the profile revision.
+    profile.revision++
+    return persist(...args)
+  })
+  expect(await save('desktop', saved.revision!)).toMatchObject({ status: 409, body: { code: 'runtimeModeConflict' } })
+  expect(mutate).toHaveBeenLastCalledWith(ns, [{ op: 'set', path: ['runtimeMode'], value: 'desktop' }], 43)
+  expect(profile).toEqual({ runtimeMode: 'headless', revision: 44 })
+
+  const attempts = mutate.mock.calls.length
+  const oldMountRevision = (await readMode()).revision!
+  liveMode = reference(profile.runtimeMode)
+  await (await restart({ runtimeMode: liveMode }, {}, bind)).ready
+  expect(await api('GET', 'runtime')).toMatchObject({ status: 200, body: { mode: 'headless' } })
+  const resumed = await readMode()
+  expect(resumed).toMatchObject({ mode: 'headless', revision: expect.any(String), writable: true })
+  expect(resumed.revision).not.toBe(oldMountRevision)
+  expect(await save('desktop', oldMountRevision)).toMatchObject({ status: 409, body: { code: 'runtimeModeConflict' } })
+  expect(mutate).toHaveBeenCalledTimes(attempts)
+  expect(restarts).not.toHaveBeenCalled()
+
+  mutate.mockImplementationOnce(async (...args) => {
+    await persist(...args)
+    describe.mockImplementationOnce(() => { throw new Error('Internal profile readback failed') })
+  })
+  expect(await save('desktop', resumed.revision!)).toEqual({ status: 500, body: { error: 'Installation operation failed.' } })
+  expect(await readMode()).toMatchObject({ mode: 'desktop', writable: true })
+})
 
 it('keeps project binding, authorization, cursors and Hub sessions separate across desktop and headless restarts', async () => {
   const stateDir = join(directory, 'installation')

@@ -8,6 +8,7 @@ import type { DocTreeScope } from '../executor/doc-tree.ts'
 import { GitLeaseRejected } from '../infra/commands.ts'
 import type { MainlineRepair } from '../core/model.ts'
 import type { PlanDeliveryReceipt } from '../core/plan.ts'
+import type { ActionsEvidence } from '../sources/actions-evidence.ts'
 import { Later, Park, type Effects } from './effects.ts'
 import type { Store } from './store.ts'
 
@@ -54,7 +55,7 @@ interface QueueHost {
   approve(id: string, candidate: string, signal?: AbortSignal, replay?: MainlineIntent): Promise<MergeApproval>
   authorize(id: string, approval: MergeApproval): void
   inspectDelivery(intent: MainlineIntent, verify: CheckDeliveryTarget): Promise<{
-    missing: string[]; approval?: MergeApproval; observation?: DeliveryTargetObservation
+    missing: string[]; approval?: MergeApproval; observation?: DeliveryTargetObservation; actions?: ActionsEvidence
   }>
   closeDelivery(approval: MergeApproval, receipt: PlanDeliveryReceipt): string | undefined
   read(target: MainlineTarget): Promise<string>
@@ -212,7 +213,7 @@ export class MainlineQueue {
     const intent = mainlineIntent(store, ticketId)
     if (intent?.id !== id || intent.status !== 'verified' || store.tickets.get(ticketId)?.ended?.by === 'delivery') return
     if (host.controlBlocked(ticketId)) return Park
-    const { missing, approval, observation } = await host.inspectDelivery(intent, scope => this.verifyDeliveryTarget(intent, scope))
+    const { missing, approval, observation, actions } = await host.inspectDelivery(intent, scope => this.verifyDeliveryTarget(intent, scope))
     const integration = intent.integration
     host.lifetime.throwIfAborted()
     if (host.controlBlocked(ticketId)) return Park
@@ -220,10 +221,12 @@ export class MainlineQueue {
       const current = mainlineIntent(store, ticketId)
       if (current?.id !== id || current.status !== 'verified' || store.tickets.get(ticketId)?.ended?.by === 'delivery') return
       if (approval && integration && observation && 'actual' in observation && !missing.length) {
+        if (!actions?.satisfied || actions.sha !== intent.candidate) throw new Error('Formal delivery requires Actions evidence for this candidate')
         const receipt: PlanDeliveryReceipt = { ticketId, assignmentId: intent.assignment, receiptId: id, base: intent.base,
           generation: intent.generation, candidate: intent.candidate, integration, ...observation }
         const refused = host.closeDelivery(approval, receipt)
         if (!refused) {
+          store.set(KV.mainline.actions(id), actions)
           if (current.delivery_missing) this.update(current, 'verified', { delivery_missing: undefined })
           host.changed(current, true)
           return

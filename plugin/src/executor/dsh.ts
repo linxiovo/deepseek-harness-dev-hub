@@ -2,8 +2,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { lstatSync } from 'node:fs'
 import { lstat, mkdir } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { key, latestAssignment, latestReport, liveTicket, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, ExecutionClaim, ExecutionIdentity, Executor, MainlineRepair, Mandate, PolicyEffect, Ticket, TicketInput, Trigger }
   from '../core/index.ts'
@@ -16,6 +17,7 @@ import { worktreePreparationConfig, type Settings } from '../policy.ts'
 import type { Commands } from '../infra/commands.ts'
 import { CliError } from '../infra/commands.ts'
 import type { Store } from '../app/store.ts'
+import { mainlineDeliveryReceipt } from '../app/plans.ts'
 import { Later, Park, type Effects } from '../app/effects.ts'
 import { executionRoot, type Variable } from '../app/execution-environment.ts'
 import type { Sessions } from '../app/sessions.ts'
@@ -25,7 +27,7 @@ import { resultRelay } from '../app/notices.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { promptFile } from '../infra/prompt-file.ts'
 import { cancelled, collectJob, killJobs, runningJobs, stopBackground, stopSubagents, until, untilQuiet } from './background.ts'
-import { checkDocTree } from './doc-tree.ts'
+import { checkDocTree, docTreePathSchema, docTreeReadCommands, readDocTreeMarkdown, type DocTreeDocument } from './doc-tree.ts'
 import { validateRepositoryIdentity } from './repository-identity.ts'
 import { inspectRepository, inspectWorktree, validateWorktreeDestination, WorktreeRejected } from './worktree.ts'
 
@@ -90,13 +92,14 @@ export interface ExecutorHost {
   readonly engine: Pick<EngineForExecutor, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed'
     | 'assignmentInterrupted' | 'resumeVerifiedCredential' | 'report' | 'reserveExecution' | 'recordExecutionVerified' | 'rejectExecution'
     | 'pinMainlineRepair' | 'acquireExecutionWriter' | 'releaseExecutionWriter'>
-  readonly commands: Pick<Commands, 'git' | 'repository'>
+  readonly commands: Pick<Commands, 'git' | 'repository' | 'withIsolatedGit'>
   readonly store: Pick<Store, 'tickets' | 'triggers' | 'get' | 'keys' | 'set' | 'settings' | 'atomic' | 'afterCommit'>
   /** Durable effect queue through which launches and input deliveries run. */
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'pending'>
   /** The `worker` health entry, which reports whether background worker event handling failed. */
   readonly health: HealthEntry
   readonly machine: Pick<Machine, 'stateDir'>
+  readonly projectWorkspace?: string | undefined
   readonly lifetime: AbortSignal
   /** Session manager for worker sessions and for relaying worker reports to the main Session. */
   readonly sessions: Pick<Sessions, 'ensure' | 'prompt' | 'retry' | 'promptedId' | 'relay' | 'holds' | 'bindWorker'>
@@ -268,6 +271,7 @@ function matchesWorker(ticket: Ticket, agent: Agent): boolean {
 export class DshExecutor implements Executor {
   private readonly disposers: (() => void)[] = []
   private readonly slots: WorkerSlots
+  private readonly docTreeWorkspace?: { path: string; dev: bigint; ino: bigint } | Error
   /** Transient failure counts tried so far: keyed by `assignment.id` for worker turns and `launch:<assignment.id>` for launches. */
   private readonly transient = new Map<string, number>()
   /** Each admitted passing failure owns its backoff and send until it finishes or the Assignment is suspended. */
@@ -295,6 +299,13 @@ export class DshExecutor implements Executor {
   private readonly personal = new Map<string, string>()
   /** Registers the `launch` and `delivery` effect handlers; both are held (concurrency limit 0) while processing is paused. */
   constructor(private readonly host: ExecutorHost) {
+    if (host.projectWorkspace !== undefined) {
+      try {
+        const entry = lstatSync(host.projectWorkspace, { bigint: true })
+        if (!entry.isDirectory()) throw new Error('Mounted checkout is not a physical directory')
+        this.docTreeWorkspace = { path: host.projectWorkspace, dev: entry.dev, ino: entry.ino }
+      } catch (error) { this.docTreeWorkspace = new Error('Unable to bind the mounted Doc Tree workspace', { cause: error }) }
+    }
     this.slots = new WorkerSlots(() => host.store.tickets.open().filter(ticket => this.running(ticket)).map(ticket => ticket.id),
       () => host.store.settings().executor.maxWorkers)
     // Each launch reserves a worker slot so launches run concurrently while slots are free.
@@ -312,6 +323,128 @@ export class DshExecutor implements Executor {
   /** Populates a newly accepted ticket's `execution` attributes (worktree name, workspace directory, and assignment text). */
   prepare(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>): Ticket {
     return { ...ticket, execution: ticketExecution(ticket, outcome, this.host.store.settings(), this.host.machine.stateDir) }
+  }
+
+  /** Read an exact committed Doc Tree path using the mounted repository and durable ticket ownership, not writer admission. */
+  async readDocTree(path: string, ticketId?: string): Promise<DocTreeDocument | undefined> {
+    if (!docTreePathSchema.safeParse(path).success) throw new Error('Invalid Doc Tree path')
+    const { store, commands } = this.host
+    const ticket = ticketId === undefined ? undefined : store.tickets.get(ticketId)
+    const execution = ticket?.execution, ownership = execution?.ownership
+    const assignment = ticket && latestAssignment(ticket)
+    if (ticketId !== undefined && (!execution || ownership?.verified !== true || ownership.ticket !== ticketId
+      || ownership.identity.branch !== `agent/${execution.name}` || !assignment)) return undefined
+
+    const config = worktreePreparationConfig(store.settings().executor)
+    if (!config.ok) throw new Error(config.reason)
+    const read = await docTreeReadCommands(commands)
+    const configured = await inspectRepository(read, config.repository)
+    // Re-resolving the mounted path would follow the same replacement junction on both sides.
+    if (relative(config.repository, configured.repository) !== '') throw new Error('Doc Tree repository no longer matches the mounted checkout')
+    await this.verifyDocTreeWorkspace(configured.repository)
+    const slug = commands.repository
+    await validateRepositoryIdentity(read, configured.repository, slug)
+    const git = (...args: string[]) => read.git(args, configured.repository)
+    const contains = async (ancestor: string, descendant: string): Promise<boolean> => {
+      try { await git('merge-base', '--is-ancestor', ancestor, descendant); return true }
+      catch (error) { if (error instanceof CliError && error.exitCode === 1) return false; throw error }
+    }
+
+    if (config.baseRef === 'HEAD') throw new Error('Doc Tree requires an explicit base ref, not checkout HEAD')
+    await git('check-ref-format', '--allow-onelevel', config.baseRef)
+    const ref = (await git('rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', config.baseRef)).trim()
+    if (!ref.startsWith('refs/') || /\s/.test(ref)) throw new Error('Doc Tree base did not resolve to an explicit Git ref')
+    let commit = (await git('rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`)).trim()
+    if (!fullCommit.test(commit)) throw new Error('Doc Tree base did not resolve to a full commit ID')
+
+    let observedAt: string | undefined
+    const observed = this.docTreeMainlineObservation(configured.repository, slug, ref, commit.length)
+    if (observed) {
+      for (const id of new Set([observed.integration, observed.actual])) {
+        if ((await git('rev-parse', '--verify', '--end-of-options', `${id}^{commit}`)).trim() !== id)
+          throw new Error('Doc Tree mainline observation does not identify an available commit')
+      }
+      if (!await contains(observed.integration, observed.actual)) throw new Error('Doc Tree mainline observation does not contain its verified integration')
+      if (commit !== observed.actual && !await contains(observed.actual, commit)) {
+        if (!await contains(commit, observed.actual)) throw new Error('Doc Tree local and observed mainline commits have diverged')
+        commit = observed.actual
+        observedAt = observed.at
+      }
+    }
+
+    if (ticket && execution && ownership && assignment) {
+      const { identity } = ownership
+      if (!sameDirectory(configured.repository, identity.repository) || !sameDirectory(configured.commonDir, identity.commonDir)) return undefined
+      const repair = repairOf(ticket)
+      const checkout = await inspectWorktree(read, { mode: 'reuse', repository: configured.repository, directory: execution.directory,
+        branch: identity.branch, base: identity.base, ticket: ticket.id, assignment: assignment.id,
+        session: execution.session ?? workerSessionId(ticket.id),
+        previous: { ...identity, ticket: ownership.ticket, assignment: assignment.id, generation: ownership.generation, verified: true },
+        repairCandidate: repair?.base === identity.base.sha ? repair.candidate : undefined,
+      }).catch((error: unknown) => {
+        if (error instanceof WorktreeRejected) return undefined
+        throw error
+      })
+      if (!checkout) return undefined
+      if (checkout.head.length !== commit.length || !fullCommit.test(checkout.head)) throw new Error('Invalid Doc Tree ticket HEAD')
+      // The primary checkout shares the verified ticket object store; the ticket path cannot redirect the blob read.
+      const markdown = await readDocTreeMarkdown(git, checkout.head, path)
+      if (markdown === undefined) return undefined
+      const unmerged = !await contains(checkout.head, commit)
+      await this.verifyDocTreeWorkspace(configured.repository)
+      return { path, markdown, source: { kind: 'ticket', ticketId: ticket.id, worktree: checkout.worktree, commit: checkout.head, unmerged } }
+    }
+
+    const markdown = await readDocTreeMarkdown(git, commit, path)
+    if (markdown === undefined) return undefined
+    await this.verifyDocTreeWorkspace(configured.repository)
+    return { path, markdown, source: { kind: 'mainline', ref: config.baseRef, commit, ...(observedAt ? { observedAt } : {}) } }
+  }
+
+  private async verifyDocTreeWorkspace(repository: string): Promise<void> {
+    const pinned = this.docTreeWorkspace
+    if (pinned instanceof Error) throw pinned
+    if (!pinned || relative(pinned.path, repository) !== '') throw new Error('Doc Tree requires the mounted checkout')
+    const entry = await lstat(repository, { bigint: true })
+    if (!entry.isDirectory() || entry.dev !== pinned.dev || entry.ino !== pinned.ino) {
+      throw new Error('Doc Tree checkout was replaced during this mount')
+    }
+  }
+
+  private docTreeMainlineObservation(repository: string, slug: string, ref: string, oidLength: number) {
+    if (!ref.startsWith('refs/heads/')) return undefined
+    const { store } = this.host
+    let latest: { at: string; integration: string; actual: string; time: number } | undefined
+    let ambiguous = false
+    for (const key of store.keys(KV.mainline.ticket)) for (const intent of store.get(key) ?? []) {
+      if (intent.status !== 'verified' || key !== KV.mainline.ticket(intent.ticket_id)
+        || intent.target.ref !== ref || intent.target.slug.toLowerCase() !== slug.toLowerCase()
+        || !isAbsolute(intent.target.repository) || relative(repository, intent.target.repository) !== '') continue
+      const { integration, verification } = intent
+      let { actual, observed_at: at } = intent
+      let time = at ? Date.parse(at) : NaN
+      if (!at || !Number.isFinite(time) || verification?.status !== 'passed' || verification.method !== 'integration_on_target'
+        || verification.at !== at || !intent.applying_at || !integration || integration === intent.candidate || !actual || actual === intent.candidate
+        || integration.length !== oidLength || actual.length !== oidLength || !fullCommit.test(integration) || !fullCommit.test(actual))
+        throw new Error('Invalid persisted Doc Tree mainline observation')
+      // Formal closure may have verified a newer target without changing the queue's original observation.
+      const ticket = store.tickets.get(intent.ticket_id)
+      const receipt = ticket && mainlineDeliveryReceipt(store, ticket, intent)
+      if (receipt && receipt.actual.length === oidLength && receipt.actual !== intent.candidate) {
+        const verified = Date.parse(receipt.verifiedAt)
+        if (verified >= time) {
+          at = receipt.verifiedAt
+          actual = receipt.actual
+          time = verified
+        }
+      }
+      if (!latest || time > latest.time) {
+        latest = { at, integration, actual, time }
+        ambiguous = false
+      } else if (time === latest.time && latest.actual !== actual) ambiguous = true
+    }
+    if (ambiguous) throw new Error('Ambiguous persisted Doc Tree mainline observation')
+    return latest
   }
   /** Wait for failed or blocked worker handoffs already observed by the status listener. */
   async idleHandoffs(): Promise<void> { await Promise.all([...this.handoffs]) }

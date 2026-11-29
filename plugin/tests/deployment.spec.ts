@@ -5,7 +5,8 @@ import { basename, delimiter, join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import { Config, executable, machineOf, resolveDeployment, resolveFeishuBot, verifyGithubAccount, verifyGithubRepository, workerProbe, type Machine, type Probe } from '../src/deployment.ts'
+import { Config, executable, machineOf, resolveDeployment, resolveFeishuBot, runtimeModeOf, verifyGithubAccount, verifyGithubRepository, workerProbe, type Machine, type Probe, type RuntimeMode } from '../src/deployment.ts'
+import { reference } from './fixtures/deployment.ts'
 import { gitEnv } from './fixtures/git.ts'
 
 const win32 = process.platform === 'win32'
@@ -83,16 +84,25 @@ vi.setConfig({ testTimeout: 30_000 })
 describe('configuration schema', () => {
   it('requires only the state directory and reads the editable fields through references', () => {
     expect(() => Config({})).toThrow('stateDir')
-    const read = machineOf(Config({ stateDir: join(dir, 'state') }))
-    // Limits are volatile references that the loader updates in place and callers read when used.
-    expect({ ...read, promptMaxChars: read.promptMaxChars.get(), admissionContextMaxPages: read.admissionContextMaxPages.get(),
-      admissionContextTimeoutMs: read.admissionContextTimeoutMs.get() })
+    const config = Config(minimal())
+    const read = machineOf(config)
+    expect(read.runtimeMode).toBe(config.runtimeMode)
+    expect({ ...read, runtimeMode: runtimeModeOf(read), promptMaxChars: read.promptMaxChars.get(),
+      admissionContextMaxPages: read.admissionContextMaxPages.get(), admissionContextTimeoutMs: read.admissionContextTimeoutMs.get() })
       .toEqual({ stateDir: join(dir, 'state'), runtimeMode: 'desktop', promptMaxChars: 100000, admissionContextMaxPages: 10, admissionContextTimeoutMs: 15000 })
-    expect(machineOf(Config(minimal({ runtimeMode: 'headless' }))).runtimeMode).toBe('headless')
+    expect(runtimeModeOf(machineOf(Config(minimal({ runtimeMode: 'headless' }))))).toBe('headless')
     expect(() => Config(minimal({ runtimeMode: 'unknown' }))).toThrow('runtimeMode')
     expect(() => Config(minimal({ stateDir: 'relative/dir' }))).toThrow()
     expect(() => Config(minimal({ stateDir: '~/dir' }))).toThrow()
     if (win32) expect(() => Config(minimal({ stateDir: 'C:relative' }))).toThrow()
+  })
+
+  it('reads the latest runtime mode even when the machine has been copied', () => {
+    const runtimeMode = reference<RuntimeMode>('desktop')
+    const copied = { ...machineOf({ ...Config(minimal()), runtimeMode }) }
+    expect(runtimeModeOf(copied)).toBe('desktop')
+    runtimeMode.set('headless')
+    expect(runtimeModeOf(copied)).toBe('headless')
   })
 
   it('requires one verifier per registered project, a listed identity job and safe unique configuration', () => {

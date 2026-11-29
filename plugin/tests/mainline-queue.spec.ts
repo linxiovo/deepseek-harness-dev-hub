@@ -574,7 +574,7 @@ async function exerciseBoundMaintenance(projectId: string) {
 
 /** Keep hosting responses tied to the specific revisions explicitly published by the test. */
 function actionsHost(beforeRuns?: (sha: string) => Promise<void>) {
-  const runs = new Map<string, { id: number; sha: string; base?: string; branch?: string; detachPull?: boolean; conclusion?: 'success' | 'failure' }>()
+  const runs = new Map<string, { id: number; sha: string; base?: string; branch?: string; artifact?: string; detachPull?: boolean; conclusion?: 'success' | 'failure' }>()
   let pull: Pull | undefined
   const number = 29
   let discoveryAvailable = true
@@ -611,11 +611,16 @@ function actionsHost(beforeRuns?: (sha: string) => Promise<void>) {
         return { total_count: 1, jobs: [{ id: run.id + 100, run_id: run.id, run_attempt: 1, head_sha: run.sha,
           name: 'build', status: 'completed', conclusion: 'success', html_url: `${url}/actions/runs/${run.id}/job/${run.id + 100}` }] }
       }
-      if (path.startsWith(`${pathPrefix}/artifacts?`)) return { total_count: 0, artifacts: [] }
+      if (path.startsWith(`${pathPrefix}/artifacts?`)) {
+        if (!run.artifact) return { total_count: 0, artifacts: [] }
+        const id = run.id + 200
+        return { total_count: 1, artifacts: [{ id, name: run.artifact, archive_download_url: `${url}/actions/artifacts/${id}/zip`,
+          expired: false, workflow_run: { id: run.id, head_sha: run.sha } }] }
+      }
     }
     throw new Error(`Unexpected hosting request: ${path}`)
   })
-  return { number, publish: (sha: string, base?: string, branch?: string) => runs.set(sha, { id: ++runId, sha, base, branch }),
+  return { number, publish: (sha: string, base?: string, branch?: string, artifact?: string) => runs.set(sha, { id: ++runId, sha, base, branch, artifact }),
     withdraw: (sha: string) => runs.delete(sha),
     respondWithRun: (requestedSha: string, oldSha: string) => {
       const run = runs.get(oldSha)
@@ -1400,7 +1405,10 @@ it('rechecks the Worker checkout after the real target fetch before closing a ve
 }, 180_000)
 
 it('checks the ticket Doc Tree at the actual descendant and receipts an unrelated advance', async () => {
-  const { git, base, remote, tip, id, b, dispatch, candidate, integration, intent, formalBlock, replay } = await verifiedLowercaseWithoutCI(true)
+  await h.stop()
+  const { host, project } = await startManagedProject()
+  h = host
+  const { git, base, remote, tip, id, b, dispatch, candidate, integration, intent, transport, formalBlock, replay } = await verifiedLowercaseWithoutCI(true)
   const upstream = join(h.directory, 'upstream')
   h.localGit!.worktree(upstream, 'upstream', integration)
   const advance = (message: string) => {
@@ -1435,11 +1443,51 @@ it('checks the ticket Doc Tree at the actual descendant and receipts an unrelate
   await formalBlock('mainline_candidate_changed')
 
   git('-C', upstream, 'restore', '--source', integration, '--worktree', '--', labelFile)
-  write(upstream, 'release-notes.txt', 'Unrelated release housekeeping.\n')
+  const path = 'release-notes.md', markdown = '# Unrelated release housekeeping\n'
+  write(upstream, path, markdown)
   const actual = advance('Restore the contract and add unrelated release notes')
-  expect(git('diff', '--name-only', integration, actual)).toBe('release-notes.txt')
+  expect(git('diff', '--name-only', integration, actual)).toBe(path)
+  const doc = (query = '', projectId = project.id) => h.api('GET', `doc-tree?path=${path}${query}`, undefined, projectId)
+  expect(await doc()).toMatchObject({ status: 404 })
   await replay()
-  await delivered(id, 'lowercase', b, intent, base, candidate, integration, actual)
+  const closed = await delivered(id, 'lowercase', b, intent, base, candidate, integration, actual)
+  const { verifiedAt } = z.object({ verifiedAt: z.string() }).parse(closed.receipt)
+  const expectedDoc = { status: 200, body: { path, markdown, source: { kind: 'mainline', ref: targetRef, commit: actual, observedAt: verifiedAt } } }
+  const assertDoc = async () => {
+    const gitCalls = vi.mocked(Commands.prototype.git).mock.calls
+    const before = gitCalls.length
+    expect(await doc()).toEqual(expectedDoc)
+    expect(gitCalls.slice(before).some(([args]) => args.includes('fetch') || args.includes('push'))).toBe(false)
+    expect(git('rev-parse', targetRef)).toBe(base)
+  }
+  await assertDoc()
+  expect(await doc(`&ticketId=${b.ticketId}`)).toMatchObject({ status: 404 })
+  expect(await doc('', 'other-project')).toMatchObject({ status: 409 })
+
+  const store = h.runtime.store, attemptKey = KV.mainline.ticket(b.ticketId), nodeKey = KV.plans.node(id, 'lowercase')
+  const attempts = store.get(attemptKey)!, node = store.get(nodeKey)!
+  expect(attempts).toMatchObject([{ id: intent.id, status: 'verified', actual: integration }])
+  const receipt = node.delivery!
+  try {
+    for (const mismatch of [{ receiptId: 'other-intent' }, { ticketId: 'other-ticket' }]) {
+      store.set(nodeKey, { ...node, delivery: { ...receipt, ...mismatch } })
+      expect(await doc()).toMatchObject({ status: 404 })
+    }
+    store.set(nodeKey, { ...node, delivery: { ...receipt, actual: base } })
+    expect(await doc()).toMatchObject({ status: 500 })
+    store.set(nodeKey, node)
+    store.set(attemptKey, attempts.map(attempt => ({ ...attempt, target: { ...attempt.target, repository: upstream } })))
+    expect(await doc()).toMatchObject({ status: 404 })
+  } finally {
+    store.set(nodeKey, node)
+    store.set(attemptKey, attempts)
+  }
+
+  await h.restart()
+  await h.runtime.idle()
+  await assertDoc()
+  expect(await delivered(id, 'lowercase', b, intent, base, candidate, integration, actual)).toEqual(closed)
+  expect(transport.writes).toBe(1)
   await claimCombined(id, dispatch)
 }, 180_000)
 
@@ -1518,7 +1566,12 @@ it('distinguishes a missing formal receipt from exhausted successor quota', asyn
   formatLabel(b.directory, 'value.toLowerCase()', 'Convert letters to lowercase independently of the host locale')
   const candidate = commit(b.directory, 'Make lowercasing independent of the host locale')
   await recordEvidence(b, id, base, candidate, '2', '  alert  ')
-  ci.publish(candidate, base, branch)
+  ci.publish(candidate, base, branch, 'candidate-build')
+  const evidencePath = `tickets/${b.ticketId}/actions/${candidate}`
+  const parkedCheckout = join(h.directory, 'archived-lowercase')
+  git('worktree', 'move', b.directory, parkedCheckout)
+  try { expect(await h.api('GET', evidencePath, undefined, project.id)).toMatchObject({ status: 404, body: { code: 'unknownTicket' } }) }
+  finally { git('worktree', 'move', parkedCheckout, b.directory) }
   ci.setPull({ sha: candidate, base, branch, closed: false })
   await h.runTool(b.session, 'orchestrator_report', { state: 'ready', pr_number: ci.number, summary: 'The reviewed candidate is ready for handoff.' })
   await h.runtime.idle()
@@ -1568,9 +1621,34 @@ it('distinguishes a missing formal receipt from exhausted successor quota', asyn
   ci.detachPull(candidate, 'failure')
   await replay()
   await verifiedWithoutReceipt()
+  const actionResource = `actions/ticket/${b.ticketId}/commit/${candidate}`
+  const firstActionsPage = () => hub('orchestrator_read', { resource: actionResource, limit: 32 })
+  const livePage = await firstActionsPage()
+  expect(livePage.next_offset).toBe(32)
   ci.detachPull(candidate)
   await replay()
   const closed = await delivered(id, 'lowercase', b, intent, base, candidate, integration)
+  git('worktree', 'move', b.directory, parkedCheckout)
+  const actions = await h.api('GET', evidencePath, undefined, project.id)
+  expect(actions).toMatchObject({ status: 200, body: { sha: candidate, satisfied: true,
+    checks: [{ name: 'build', run: { url: expect.stringContaining('/actions/runs/') }, job: { url: expect.stringContaining('/job/') },
+      artifacts: [{ name: 'candidate-build', url: expect.stringContaining('/actions/artifacts/'), expired: false }] }],
+  } })
+  await expect(hub('orchestrator_read', { resource: actionResource, offset: livePage.next_offset })).rejects.toThrow(/offset 0 first/)
+  const firstPage = await firstActionsPage()
+  expect(firstPage.next_offset).toBe(32)
+  const rest = await hub('orchestrator_read', { resource: actionResource, offset: firstPage.next_offset })
+  expect(rest.next_offset).toBeNull()
+  expect(JSON.parse(String(firstPage.text) + String(rest.text))).toEqual(actions.body)
+  expect(await h.api('GET', `tickets/${b.ticketId}/actions/${oldCandidate}`, undefined, project.id)).toMatchObject({ status: 404 })
+  expect(await h.api('GET', `tickets/${b.ticketId}/actions/HEAD`, undefined, project.id)).toMatchObject({ status: 400 })
+  expect(await h.api('GET', `tickets/${b.ticketId}/actions/${candidate.slice(0, 39)}%0A`, undefined, project.id)).toMatchObject({ status: 400 })
+  expect(await h.api('GET', evidencePath, undefined, 'wrong-project')).toMatchObject({ status: 409, body: { code: 'staleProject' } })
+  ci.publish(candidate, base, branch, 'unapproved-rerun-build')
+  await h.restart()
+  await h.runtime.idle()
+  expect(await h.api('GET', evidencePath, undefined, project.id)).toEqual(actions)
+  expect(JSON.parse(String((await read(`actions/ticket/${b.ticketId}/commit/${candidate}`)).text))).toEqual(actions.body)
   const paused = await dispatch(successor)
   expect(paused).toMatchObject({ status: 'quota-paused', reused: false, limits: { ticketTokens: 0 }, reason: 'ticket budget: exhausted' })
   expect(paused).not.toHaveProperty('claim')

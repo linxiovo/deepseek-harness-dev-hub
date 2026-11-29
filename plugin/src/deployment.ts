@@ -46,7 +46,7 @@ const PlanReleaseConfigSchema: s<Partial<PlanReleaseConfig>, PlanReleaseConfig> 
 /** Plugin configuration of the dsh-superagent entry. Volatile fields apply without a restart because dsh-superagent reads them on each use; changing `stateDir` remounts the plugin. */
 export const Config = s.object({
   stateDir: absolute('Directory for the database, locks, worker shims, the agent\'s git configuration and, by default, the ticket directories.').required(),
-  runtimeMode: s.union([s.const('desktop'), s.const('headless')]).default('desktop'),
+  runtimeMode: s.union([s.const('desktop'), s.const('headless')]).default('desktop').volatile(),
   promptMaxChars: s.number().min(LIMITS.promptMaxChars.min).max(LIMITS.promptMaxChars.max).step(1).default(100000)
     .description('Largest saved prompt configuration, in characters.').volatile(),
   admissionContextMaxPages: s.number().min(LIMITS.admissionContextMaxPages.min).max(LIMITS.admissionContextMaxPages.max).step(1).default(10)
@@ -64,7 +64,7 @@ export type RuntimeMode = 'desktop' | 'headless'
 export interface CredentialCheck { projectId: string; id: string; executable: string; args: string[]; providerUrl?: string }
 export interface Machine {
   stateDir: string
-  runtimeMode?: RuntimeMode
+  runtimeMode?: RuntimeMode | Volatile<RuntimeMode>
   credentialChecks?: readonly CredentialCheck[]
   planVerification?: readonly PlanVerificationConfig[]
   planRelease?: readonly PlanReleaseConfig[]
@@ -72,6 +72,11 @@ export interface Machine {
   admissionContextMaxPages: Volatile<number>
   admissionContextTimeoutMs: Volatile<number>
 }
+
+export function runtimeModeOf({ runtimeMode }: Machine): RuntimeMode {
+  return typeof runtimeMode === 'object' ? runtimeMode.get() : runtimeMode ?? 'desktop'
+}
+
 const MOVED: Record<string, string> = {
   repository: 'on the GitHub Source', branchPrefix: 'in the prepare command of the Execution settings', github: 'on the GitHub Source',
   feishu: 'on the Feishu Source', author: 'prompt text', repositoryPath: 'executor.repository in the Execution settings',
@@ -107,7 +112,7 @@ export function machineOf(config: DeploymentConfig): Machine {
     if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
       throw new Error('Plan release credential provider URL must be HTTPS without credentials, a query or a fragment')
   }
-  return { stateDir, runtimeMode: runtimeMode ?? 'desktop', promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs,
+  return { stateDir, runtimeMode, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs,
     ...(credentialChecks.length ? { credentialChecks } : {}), ...(planVerification.length ? { planVerification } : {}),
     ...(planRelease.length ? { planRelease } : {}) }
 }

@@ -3,14 +3,14 @@ import { z } from 'zod'
 import { UserError } from '../core/errors.ts'
 import { key } from '../core/ids.ts'
 import type { Spec } from '../core/handoff.ts'
-import { latestAssignment } from '../core/model.ts'
+import { latestAssignment, type Ticket } from '../core/model.ts'
 import { PLAN_FEATURE_KINDS, PLAN_ROLES, validatePlanDraft, type Plan, type PlanDeliveryReceipt, type PlanDraft, type PlanMessage, type PlanNode,
   type PlanNodeClaim, type PlanNodeState, type PlanTarget } from '../core/plan.ts'
 import type { PlanTopology } from '../core/plan-topology.ts'
 import { KV } from '../kv.ts'
 import type { Effects } from './effects.ts'
 import type { Handoffs } from './handoffs.ts'
-import { mainlineIntent } from './mainline-queue.ts'
+import { mainlineIntent, type MainlineIntent } from './mainline-queue.ts'
 import { captureTestHistory, type FailedCheck, type TestHistory } from '../core/delivery-check.ts'
 import type { Store } from './store.ts'
 
@@ -63,6 +63,28 @@ const PlanNodeStateSchema = z.strictObject({ planId: TextSchema, nodeId: SlugSch
   status: z.enum(['claimed', 'running', 'awaiting-delivery', 'delivered', 'failed', 'stopped']), claim: PlanNodeClaimSchema,
   delivery: PlanDeliveryReceiptSchema.optional() }) satisfies z.ZodType<PlanNodeState>
 
+function closedDelivery(ticket: Ticket | undefined, state: PlanNodeState | undefined): PlanDeliveryReceipt | undefined {
+  if (!ticket?.plan || ticket.ended?.by !== 'delivery' || ticket.ended.outcome !== 'merged' || state?.status !== 'delivered') return undefined
+  const { plan } = ticket
+  const { claim, delivery } = state
+  const assignment = latestAssignment(ticket)
+  if (state.planId !== plan.planId || state.nodeId !== plan.nodeId || claim.planId !== plan.planId || claim.nodeId !== plan.nodeId ||
+      claim.role !== plan.role || claim.ticketId !== ticket.id || claim.assignmentId !== ticket.assignments[0]?.id ||
+      delivery?.ticketId !== ticket.id || assignment?.id !== delivery.assignmentId || assignment.writer?.generation !== delivery.generation) return undefined
+  return delivery
+}
+
+/** Match an observed mainline attempt to the exact version that formally closed its Plan Ticket. */
+export function mainlineDeliveryReceipt(store: Pick<Store, 'get'>, ticket: Ticket, intent: MainlineIntent): PlanDeliveryReceipt | undefined {
+  const plan = ticket.plan
+  if (!plan || intent.ticket_id !== ticket.id || intent.status !== 'verified' ||
+      intent.verification?.status !== 'passed' || intent.verification.method !== 'integration_on_target') return undefined
+  const state = PlanNodeStateSchema.safeParse(store.get(KV.plans.node(plan.planId, plan.nodeId)))
+  const receipt = state.success ? closedDelivery(ticket, state.data) : undefined
+  return receipt?.receiptId === intent.id && receipt.assignmentId === intent.assignment && receipt.generation === intent.generation &&
+    receipt.base === intent.base && receipt.candidate === intent.candidate && receipt.integration === intent.integration ? receipt : undefined
+}
+
 function parse<T extends z.ZodType>(schema: T, input: unknown, label: string): z.output<T> {
   const result = schema.safeParse(input)
   if (!result.success) {
@@ -78,7 +100,7 @@ type ReplanCause = { kind: 'technical'; nodeId: string; failureId: string; reaso
 export type PlanRevision = Omit<PlanVersion, 'plan'> & PlanTopology & { at: string; cause: ReplanCause }
 export interface PlanRepairSource { nodeId: string; ticketId: string; failureId: string; summary: string }
 
-type PlanNodeView = PlanNode & {
+export type PlanNodeView = PlanNode & {
   status: PlanNodeState['status'] | 'blocked' | 'waiting-for-slot' | 'superseded'
   waiting_for?: 'predecessors' | 'superseded-writers' | 'plan-control'
   waiting_on?: string[]
@@ -86,6 +108,15 @@ type PlanNodeView = PlanNode & {
   claim?: PlanNodeState['claim']
   delivery?: PlanNodeState['delivery']
   superseded?: { revision: number; replacements: string[] }
+}
+
+export interface PlanView extends Plan {
+  revision: number
+  goal: string
+  nodes: PlanNodeView[]
+  frontier: string[]
+  stats: Record<PlanNode['role'], { total: number; delivered: number }>
+  context: PlanMessage[]
 }
 
 /** Owns immutable Plan versions, node claims, formal delivery gates and targeted context. */
@@ -281,13 +312,9 @@ export class Plans {
     })
   }
 
-  private formalReceipt(id: string, node: PlanNode): PlanDeliveryReceipt | undefined {
-    const state = this.state(id, node.id), receipt = state?.delivery
-    if (state?.status !== 'delivered' || state.claim.role !== node.role || receipt?.ticketId !== state.claim.ticketId) return undefined
-    const ticket = this.store.tickets.get(receipt.ticketId)
-    if (ticket?.ended?.by === 'delivery' && ticket.ended.outcome === 'merged' &&
-        ticket.plan?.planId === id && ticket.plan.nodeId === node.id && ticket.plan.role === node.role) return receipt
-    return undefined
+  private formalReceipt(id: string, node: PlanNode, state = this.state(id, node.id)): PlanDeliveryReceipt | undefined {
+    if (state?.claim.role !== node.role || !state.delivery) return undefined
+    return closedDelivery(this.store.tickets.get(state.delivery.ticketId), state)
   }
 
   /** Registered nodes carry immutable acceptance; optional retro backlog does not create Plan nodes. */
@@ -430,8 +457,11 @@ export class Plans {
 
   private nodeView(id: string, node: PlanNode, plan?: Plan): PlanNodeView {
     const state = this.state(id, node.id)
-    if (state) return { ...node, status: state.status, claim: state.claim, ...(state.delivery ? { delivery: state.delivery } : {}),
-      ...(this.nodePaused?.(id, node.id) ? { paused: true } : {}) }
+    if (state) {
+      const delivery = this.formalReceipt(id, node, state)
+      return { ...node, status: state.status, claim: state.claim, ...(delivery ? { delivery } : {}),
+        ...(this.nodePaused?.(id, node.id) ? { paused: true } : {}) }
+    }
     const waiting = this.waitingOn(id, node)
     if (waiting.length) return { ...node, status: 'blocked', waiting_for: 'predecessors', waiting_on: waiting }
     const current = plan ?? this.get(id)
@@ -442,15 +472,16 @@ export class Plans {
   }
 
   /** Public graph shows node claims and formal delivery state, while ticket instructions stay behind node reads. */
-  view(id: string) {
+  view(id: string): PlanView | undefined {
     const current = this.current(id)
     if (!current) return undefined
     const { plan, revision, goal } = current
     const stats = { backend: { total: 0, delivered: 0 }, frontend: { total: 0, delivered: 0 } }
     const nodes = plan.nodes.map(node => {
       stats[node.role].total++
-      if (this.state(id, node.id)?.status === 'delivered') stats[node.role].delivered++
-      return this.nodeView(id, node, plan)
+      const view = this.nodeView(id, node, plan)
+      if (view.delivery) stats[node.role].delivered++
+      return view
     })
     return { ...plan, revision, goal, nodes, frontier: this.frontier(id), stats, context: this.store.get(KV.plans.background(id)) ?? [] }
   }

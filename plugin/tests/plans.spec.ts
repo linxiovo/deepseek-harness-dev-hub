@@ -265,6 +265,22 @@ async function expectWorkerModel(session: string, expected: RoleModel) {
 }
 
 
+async function dispatchedFanIn(planId?: string) {
+  const id = planId ?? (await registeredFanIn()).id
+  const settings = h.runtime.store.settings()
+  h.runtime.store.saveSettings({ ...settings, executor: { ...settings.executor, maxWorkers: 2 } })
+  const [catalog, accounts] = await Promise.all([dispatchPlan(id, 'catalog'), dispatchPlan(id, 'accounts')] as const)
+  const catalogClaim = catalog.claim, accountsClaim = accounts.claim
+  if (!catalogClaim || !accountsClaim) throw new Error('Independent frontier nodes must have claims')
+  await h.runtime.idle()
+  return { id, catalogClaim, accountsClaim }
+}
+
+const receiptFor = (nodeId: string, claim: Pick<z.infer<typeof PlanDispatchClaimSchema>, 'ticketId' | 'assignmentId'>) => ({
+  ticketId: claim.ticketId, assignmentId: claim.assignmentId, receiptId: `delivery-${nodeId}`,
+  base: '1'.repeat(40), generation: 1, candidate: '2'.repeat(40), integration: '3'.repeat(40), actual: '3'.repeat(40), verifiedAt: '2026-11-17T11:00:47Z',
+})
+
 describe('managed project plan pause', () => {
   let managedHost: Host | undefined
   afterEach(async () => { if (managedHost) { await managedHost.stop(); managedHost = undefined } })
@@ -324,6 +340,7 @@ describe('managed project plan pause', () => {
     } } })
     const panel = await h.api('GET', 'settings', undefined, project.id)
     expect(panel.status).toBe(200)
+    expect(panel.body.runLimitConfiguration).toEqual((await get()).body.configuration)
     const { executor: settings } = z.object({ executor: z.object({ value: z.record(z.string(), z.unknown()), revision: z.number() }) })
       .parse(panel.body.blocks)
     expect(settings).toMatchObject(await readExecutorSettings().then(({ value, revision }) => ({ value, revision })))
@@ -338,6 +355,7 @@ describe('managed project plan pause', () => {
     expect(after).toMatchObject({ status: 200, body: { configuration: { defaults, effective: {
       maxWorkers: 2, projectTokens: 1000, ticketTokens: 400, stagnation: { maxAttemptsWithoutProgress: 3, idleSeconds: 45 },
     } } } })
+    expect((await h.api('GET', 'settings', undefined, project.id)).body.runLimitConfiguration).toEqual(after.body.configuration)
     const saved = await readExecutorSettings()
     await expect(h.runTool(h.runtime.masterId, 'orchestrator_settings_save', {
       block: 'executor', revision: saved.revision, value: { ...saved.value, maxWorkers: 16 },
@@ -618,6 +636,49 @@ describe('managed project plan pause', () => {
       limitTokens: 80, accountedTokens: 60, availableTokens: 20 } })
   })
 
+  it('projects scoped dispatch quota without changing the Plan frontier or claiming a slot', async () => {
+    const { host, project, projectBrief } = await startManagedProject({ withFeishu: false })
+    managedHost = h = host
+    brief = savedProductsBrief(projectBrief)
+    const { id } = await registeredFanIn()
+    const setLimits = async (projectTokens: number | null) => {
+      const { value, revision } = await readExecutorSettings()
+      expect(await h.api('PUT', 'settings/executor', { revision, value: { ...value, maxWorkers: 1,
+        runLimits: { projectTokens, ticketOverrides: [{ planId: id, nodeId: 'catalog', tokens: 0 }] },
+      } }, project.id)).toMatchObject({ status: 200 })
+    }
+    const resource = `plan/${id}`, path = `plans/${id}`
+    const quota = { status: 'waiting-for-slot', action: 'quota-paused', blockedReason: 'quota-paused' }
+    const check = async (projectBlocked: boolean) => {
+      const expected = {
+        frontier: ['catalog', 'accounts'], summary: { status: projectBlocked ? 'waiting' : 'in-progress', running: 0 },
+        nodes: [{ id: 'catalog', ...quota }, { id: 'accounts', ...(projectBlocked ? quota : { action: 'waiting-for-slot' }) },
+          { id: 'dashboard', action: 'blocked', blockedReason: 'predecessors' }],
+      }
+      expect(await h.api('GET', `${path}?view=all`, undefined, project.id)).toMatchObject({ status: 200, body: expected })
+      expect(await read(resource)).toMatchObject(expected)
+      const panel = await h.api('GET', `${path}/nodes/catalog`, undefined, project.id), hub = await read(`${resource}/node/catalog`)
+      expect(panel).toMatchObject({ status: 200, body: quota })
+      expect(hub).toMatchObject(quota)
+      expect(panel.body).not.toHaveProperty('claim')
+      expect(hub).not.toHaveProperty('claim')
+    }
+
+    await setLimits(null)
+    await check(false)
+    await setLimits(0)
+    await check(true)
+    await h.restart()
+    await h.runtime.idle()
+    await check(true)
+    expect(await dispatchPlan(id, 'accounts')).toMatchObject({ status: 'quota-paused', reused: false, reason: 'project budget: exhausted' })
+    expect(await read('project/run-limits')).toMatchObject({ budget: { state: 'exhausted', reservedTokens: 0, inFlight: [] } })
+
+    await setLimits(null)
+    expect(await dispatchPlan(id, 'catalog')).toMatchObject({ status: 'quota-paused', reused: false, reason: 'ticket budget: exhausted' })
+    expect(await dispatchPlan(id, 'accounts')).toHaveProperty('claim')
+  })
+
   it('recovers an interrupted provider reservation as missing, never as a free or still-live request', async () => {
     const { host, project, projectBrief } = await startManagedProject({ withFeishu: false })
     managedHost = h = host
@@ -684,6 +745,11 @@ describe('managed project plan pause', () => {
   const expected = { running: 2, awaitingHuman: 1, message: '2 张执行中，1 张待你处理' }
   expect(await summary()).toMatchObject({ status: 200, body: expected })
   expect(await read(`plan/${id}/attention`)).toMatchObject(expected)
+  const planSummary = { status: 'in-progress', running: 2, awaitingHuman: 1 }
+  expect(await read(`plan/${id}`)).toMatchObject({ summary: planSummary })
+  expect(await h.api('GET', `plans/${id}`, undefined, project.id)).toMatchObject({ status: 200, body: {
+    summary: planSummary, nodes: [{ id: 'catalog' }, { id: 'accounts' }, { id: 'export' }], edges: [],
+  } })
   expect(await dispatchPlan(id, 'dashboard')).toMatchObject({ status: 'blocked', waitingOn: ['accounts'] })
   expect(await read(`plan/${id}/node/accounts`)).toMatchObject({ attention: { id: action.id, status: 'awaiting' } })
   const push = () => h.jsonRelays<{ kind: string } & Record<string, unknown>>(h.runtime.masterId, 'human-action')
@@ -774,7 +840,167 @@ describe('managed project plan pause', () => {
   await h.restart()
   await h.runtime.idle()
   expect(await dispatchPlan(id, 'dashboard')).toMatchObject({ status: 'blocked', waitingOn: ['accounts'] })
+  expect(await h.api('POST', 'executor/pause', { paused: true }, project.id)).toMatchObject({ status: 200 })
+  expect(await h.api('GET', `plans/${id}`, undefined, project.id)).toMatchObject({ status: 200, body: { summary: { status: 'paused' } } })
+  expect(await read(`plan/${id}`)).toMatchObject({ summary: { status: 'paused' } })
   }, 60_000)
+
+  it('fences the launch of an already claimed successor while its delivered predecessor is paused', async () => {
+    const { host, project, projectBrief } = await startManagedProject({ withFeishu: false })
+    managedHost = h = host
+    brief = savedProductsBrief(projectBrief)
+    const { id } = await registeredFanIn()
+    const path = `plans/${id}`
+    const get = (resource: string) => h.api('GET', resource, undefined, project.id)
+    const edges = [{ from: 'catalog', to: 'dashboard' }, { from: 'accounts', to: 'dashboard' }]
+    expect(await get('plans')).toMatchObject({ status: 200, body: { items: [{ id, handoffId: id }], total: 1, next_offset: null } })
+    expect(await get('plans?limit=0')).toMatchObject({ status: 400 })
+    expect(await get(`${path}?role=backend&role=frontend`)).toMatchObject({ status: 400 })
+    const counts = { backendCount: 2, frontendCount: 1,
+      stats: { backend: { total: 2, delivered: 0 }, frontend: { total: 1, delivered: 0 } } }
+    expect(await get(`${path}?view=all`)).toMatchObject({ status: 200, body: { id, ...counts, edges,
+      nodes: [{ id: 'catalog', role: 'backend' }, { id: 'accounts', role: 'backend' }, { id: 'dashboard', role: 'frontend' }],
+    } })
+    expect(await read(`plan/${id}`)).toMatchObject({ stats: counts.stats })
+    expect(await get(`${path}?view=all&role=frontend`)).toMatchObject({ status: 200, body: {
+      ...counts, nodes: [{ id: 'dashboard', role: 'frontend' }], edges: [],
+    } })
+    expect(await get(path)).toMatchObject({ status: 200, body: { ...counts, nodes: [], edges: [] } })
+
+    const { catalogClaim, accountsClaim } = await dispatchedFanIn(id)
+    const nodePath = `${path}/nodes/catalog`
+    const node = await get(nodePath)
+    expect(node).toMatchObject({ status: 200, body: {
+      ...fanInDraft.nodes[0]!, status: 'running', criteria: [{ id: '1', ...fanInSpec.acceptance[0]! }],
+      claim: { ticketId: catalogClaim.ticketId, assignmentId: catalogClaim.assignmentId, session: catalogClaim.session },
+    } })
+    const { ticketId, assignmentId, session } = PlanDispatchClaimSchema.parse(node.body.claim)
+    const ticketPath = `tickets/${ticketId}`, checkPath = `${ticketPath}/delivery-check`
+    for (const resource of [path, nodePath, checkPath]) {
+      expect(await h.api('GET', resource)).toMatchObject({ status: 409, body: { code: 'projectScopeRequired' } })
+    }
+    for (const resource of [path, nodePath, ticketPath, checkPath]) {
+      expect(await h.api('GET', resource, undefined, 'unselected-project')).toMatchObject({ status: 409, body: { code: 'staleProject' } })
+    }
+    for (const resource of ['plans/unknown', 'plans/unknown/nodes/catalog', `${path}/nodes/unknown`, 'tickets/unknown/delivery-check']) {
+      expect(await get(resource)).toMatchObject({ status: 404 })
+    }
+
+    const candidate = h.localGit!.base.sha
+    for (const axis of ['standards', 'spec'] as const) {
+      const reviewer = await h.reviewSubagent(session, axis)
+      await h.runTool(reviewer, 'orchestrator_review_submit', {
+        candidate, axis, conclusion: 'passed', blockers: [], basis: ['shared.txt'], summary: 'Reviewed the pinned candidate.',
+      })
+    }
+    const predecessors = [['catalog', catalogClaim], ['accounts', accountsClaim]] as const
+    for (const [, claim] of predecessors) {
+      await h.runTool(claim.session, 'orchestrator_report', { state: 'ready', summary: 'Ready for formal delivery.' })
+    }
+    expect(await get(ticketPath)).toMatchObject({ status: 200, body: {
+      id: ticketId, planId: id, stage: 'person', action: 'review', assignments: [{ id: assignmentId, ref: session }],
+    } })
+    expect(await read(`ticket/${ticketId}`)).toMatchObject({ plan: { plan_id: id, node_id: 'catalog' } })
+    const undelivered = await get(nodePath)
+    expect(undelivered).toMatchObject({ status: 200, body: { status: 'awaiting-delivery' } })
+    expect(undelivered.body).not.toHaveProperty('delivery')
+    const checked = await get(checkPath)
+    expect(checked).toMatchObject({ status: 200, body: {
+      ticket_id: ticketId, assignment_id: assignmentId, ready: false, formal_delivery: { status: 'blocked' },
+      evidence: { candidate, local: { reviews: expect.arrayContaining([
+        expect.objectContaining({ axis: 'standards', conclusion: 'passed' }),
+        expect.objectContaining({ axis: 'spec', conclusion: 'passed' }),
+      ]) } },
+    } })
+    const { resource: _resource, offset: _offset, total_chars: _total, next_offset, text, ...header } = await read(`ticket/${ticketId}/delivery-check`)
+    expect(next_offset).toBeNull()
+    expect(checked.body).toEqual({ ...header, evidence: { ...JSON.parse(String(text)), observed_at: expect.any(String) } })
+    expect(checked.body.formal_delivery).not.toHaveProperty('receipt')
+
+    const { plans, engine, store } = h.runtime
+    const deliver = planDeliveryWriter(plans, ticketId => engine.closePlanTicket(ticketId))
+    for (const [nodeId, claim] of predecessors) {
+      // Start at the trusted delivery boundary. Git verification is covered by the mainline queue tests.
+      deliver.deliver(id, nodeId, receiptFor(nodeId, claim))
+    }
+    await h.runtime.idle()
+    const settings = store.settings()
+    store.saveSettings({ ...settings, paused: true })
+    const claim = h.runtime.planDispatcher.dispatch(id, 'dashboard').claim!
+    const control = (action: 'pause' | 'resume') => {
+      const hub = h.runtime.masterId, { ticketId } = catalogClaim
+      h.sendUserMessage(hub, `${action === 'pause' ? 'Pause' : 'Resume'} Ticket ${ticketId}`)
+      return h.runTool(hub, 'orchestrator_plan_control', { action, planId: id, scope: { kind: 'ticket', ticketId } })
+    }
+    const deliveries = () => h.deliveries.mock.calls.filter(([call]) => call.sessionId === claim.session && call.text.startsWith('{'))
+    expect(await control('pause')).toMatchObject({ actions: expect.arrayContaining([
+      expect.objectContaining({ kind: 'dispatch', nodeId: 'dashboard', ticketId: claim.ticketId }),
+    ]) })
+    await h.runtime.settings.pause(false, 'panel')
+    await h.runtime.idle()
+    expect(await dispatchPlan(id, 'dashboard')).toMatchObject({ status: 'blocked', reason: 'Paused by Plan control', claim })
+    expect(deliveries()).toHaveLength(0)
+    await h.restart()
+    await h.runtime.idle()
+    expect(deliveries()).toHaveLength(0)
+    expect(await get(`${path}/nodes/dashboard`)).toMatchObject({ status: 200, body: { claim } })
+    await control('resume')
+    await h.runtime.idle()
+    expect(deliveries()).toHaveLength(1)
+    expect(await dispatchPlan(id, 'dashboard')).toMatchObject({ status: 'running', claim: { ticketId: claim.ticketId, assignmentId: claim.assignmentId } })
+    expect(await get(path)).toMatchObject({ status: 200, body: { edges,
+      stats: { backend: { total: 2, delivered: 2 }, frontend: { total: 1, delivered: 0 } },
+      nodes: [{ id: 'catalog', status: 'delivered' }, { id: 'accounts', status: 'delivered' }, { id: 'dashboard', status: 'running' }],
+    } })
+  }, 60_000)
+
+  it('keeps Worker requests internal until the Hub confirms a product question for the right criterion', async () => {
+    const { host, project, projectBrief } = await startManagedProject({ withFeishu: false })
+    managedHost = h = host
+    brief = savedProductsBrief(projectBrief)
+    const { id, catalogClaim, accountsClaim } = await dispatchedFanIn()
+    h.deliveries.mockClear()
+    await h.runTool(catalogClaim.session, 'orchestrator_report', {
+      state: 'failed', summary: 'The catalog check returned 500', human_action: 'Please fix the failing check.',
+    })
+    await h.runtime.idle()
+    expect(h.jsonRelays(h.runtime.masterId, 'human-action')).toEqual([])
+    expect(await read(`plan/${id}/node/catalog`)).toMatchObject({ recovery: { attempts: 1 } })
+    expect(await read(`plan/${id}/attention`)).toMatchObject({ awaitingHuman: 0 })
+    const report = await h.runTool(accountsClaim.session, 'orchestrator_report', {
+      state: 'blocked', summary: 'Need the product decision', human_action: 'Should the profile support password login?',
+    }) as { question_proposal: { id: string } }
+    await h.runtime.idle()
+    expect(h.jsonRelays(h.runtime.masterId, 'human-action')).toEqual([])
+    expect(await read(`plan/${id}/attention`)).toMatchObject({ awaitingHuman: 0 })
+    const master = h.runtime.masterId
+    const question = { ticket_id: accountsClaim.ticketId, question_id: report.question_proposal.id, criterion: 2 }
+    const ask = (args: typeof question, session = master) => h.runTool(session, 'orchestrator_plan_question', args)
+    await expect(ask(question, accountsClaim.session)).rejects.toThrow(/not registered/i)
+    await expect(ask({ ...question, criterion: 1 })).rejects.toThrow(/criterion/i)
+    expect(await ask(question)).toMatchObject({ question_id: question.question_id, reused: false })
+    expect(await ask(question)).toMatchObject({ question_id: question.question_id, reused: true })
+    await h.runtime.idle()
+    expect(h.jsonRelays(master, 'human-action')).toEqual([expect.objectContaining({
+      ticket: expect.objectContaining({ attention: expect.objectContaining({ id: question.question_id }) }),
+    })])
+    const { summary } = await read(`plan/${id}`)
+    expect(summary).toMatchObject({ awaitingHuman: 1 })
+    expect(await h.api('GET', `plans/${id}`, undefined, project.id)).toMatchObject({ status: 200, body: { summary } })
+    const args = { ticket_id: accountsClaim.ticketId, question_id: question.question_id, answer: 'Use sign-in links only.' }
+    await expect(h.runTool(master, 'orchestrator_plan_answer', args)).rejects.toThrow()
+    const wrongTicket = { ...args, ticket_id: catalogClaim.ticketId }
+    h.sendUserMessage(master, JSON.stringify(wrongTicket))
+    await expect(h.runTool(master, 'orchestrator_plan_answer', wrongTicket)).rejects.toThrow()
+    h.sendUserMessage(master, JSON.stringify(args))
+    expect(await h.runTool(master, 'orchestrator_plan_answer', args)).toMatchObject({ ticket_id: accountsClaim.ticketId, question_id: question.question_id })
+    await expect(h.runTool(master, 'orchestrator_plan_answer', args)).rejects.toThrow()
+    await expect(ask(question)).rejects.toThrow(/question/i)
+    await h.runtime.idle()
+    const delivered = h.deliveries.mock.calls.map(([call]) => call).filter(call => call.text === args.answer)
+    expect(delivered).toEqual([expect.objectContaining({ sessionId: accountsClaim.session })])
+    expect(await read(`plan/${id}/attention`)).toMatchObject({ awaitingHuman: 0 })
+  })
 })
 describe('plans on the legacy host fixture after managed scenario', () => {
   beforeEach(async () => {
@@ -944,64 +1170,6 @@ it('leaves the other frontier node waiting when the last worker slot is already 
   await h.runtime.idle()
 })
 
-async function dispatchedFanIn() {
-  const { id } = await registeredFanIn()
-  const settings = h.runtime.store.settings()
-  h.runtime.store.saveSettings({ ...settings, executor: { ...settings.executor, maxWorkers: 2 } })
-  const [catalog, accounts] = await Promise.all([dispatchPlan(id, 'catalog'), dispatchPlan(id, 'accounts')] as const)
-  const catalogClaim = catalog.claim, accountsClaim = accounts.claim
-  if (!catalogClaim || !accountsClaim) throw new Error('Independent frontier nodes must have claims')
-  await h.runtime.idle()
-  return { id, catalogClaim, accountsClaim }
-}
-
-it('keeps Worker requests internal until the Hub confirms a product question for the right criterion', async () => {
-  const { id, catalogClaim, accountsClaim } = await dispatchedFanIn()
-  h.deliveries.mockClear()
-  await h.runTool(catalogClaim.session, 'orchestrator_report', {
-    state: 'failed', summary: 'The catalog check returned 500', human_action: 'Please fix the failing check.',
-  })
-  await h.runtime.idle()
-  expect(h.jsonRelays(h.runtime.masterId, 'human-action')).toEqual([])
-  expect(await read(`plan/${id}/node/catalog`)).toMatchObject({ recovery: { attempts: 1 } })
-  expect(await read(`plan/${id}/attention`)).toMatchObject({ awaitingHuman: 0 })
-  const report = await h.runTool(accountsClaim.session, 'orchestrator_report', {
-    state: 'blocked', summary: 'Need the product decision', human_action: 'Should the profile support password login?',
-  }) as { question_proposal: { id: string } }
-  await h.runtime.idle()
-  expect(h.jsonRelays(h.runtime.masterId, 'human-action')).toEqual([])
-  expect(await read(`plan/${id}/attention`)).toMatchObject({ awaitingHuman: 0 })
-  const master = h.runtime.masterId
-  const question = { ticket_id: accountsClaim.ticketId, question_id: report.question_proposal.id, criterion: 2 }
-  const ask = (args: typeof question, session = master) => h.runTool(session, 'orchestrator_plan_question', args)
-  await expect(ask(question, accountsClaim.session)).rejects.toThrow(/not registered/i)
-  await expect(ask({ ...question, criterion: 1 })).rejects.toThrow(/criterion/i)
-  expect(await ask(question)).toMatchObject({ question_id: question.question_id, reused: false })
-  expect(await ask(question)).toMatchObject({ question_id: question.question_id, reused: true })
-  await h.runtime.idle()
-  expect(h.jsonRelays(master, 'human-action')).toEqual([expect.objectContaining({
-    ticket: expect.objectContaining({ attention: expect.objectContaining({ id: question.question_id }) }),
-  })])
-  const args = { ticket_id: accountsClaim.ticketId, question_id: question.question_id, answer: 'Use sign-in links only.' }
-  await expect(h.runTool(master, 'orchestrator_plan_answer', args)).rejects.toThrow()
-  const wrongTicket = { ...args, ticket_id: catalogClaim.ticketId }
-  h.sendUserMessage(master, JSON.stringify(wrongTicket))
-  await expect(h.runTool(master, 'orchestrator_plan_answer', wrongTicket)).rejects.toThrow()
-  h.sendUserMessage(master, JSON.stringify(args))
-  expect(await h.runTool(master, 'orchestrator_plan_answer', args)).toMatchObject({ ticket_id: accountsClaim.ticketId, question_id: question.question_id })
-  await expect(h.runTool(master, 'orchestrator_plan_answer', args)).rejects.toThrow()
-  await expect(ask(question)).rejects.toThrow(/question/i)
-  await h.runtime.idle()
-  const delivered = h.deliveries.mock.calls.map(([call]) => call).filter(call => call.text === args.answer)
-  expect(delivered).toEqual([expect.objectContaining({ sessionId: accountsClaim.session })])
-  expect(await read(`plan/${id}/attention`)).toMatchObject({ awaitingHuman: 0 })
-})
-
-const receiptFor = (nodeId: string, claim: Pick<z.infer<typeof PlanDispatchClaimSchema>, 'ticketId' | 'assignmentId'>) => ({
-  ticketId: claim.ticketId, assignmentId: claim.assignmentId, receiptId: `delivery-${nodeId}`,
-  base: '1'.repeat(40), generation: 1, candidate: '2'.repeat(40), integration: '3'.repeat(40), actual: '3'.repeat(40), verifiedAt: '2026-11-17T11:00:47Z',
-})
-
 it('rejects formal delivery from Hub and Worker tools and keeps receipt-looking reports blocked after restart', async () => {
   const { id, catalogClaim, accountsClaim } = await dispatchedFanIn()
   for (const [nodeId, claim] of [['catalog', catalogClaim], ['accounts', accountsClaim]] as const) {
@@ -1108,41 +1276,6 @@ it('pauses one Plan Ticket without blocking unrelated frontier work and exposes 
   await h.runtime.idle()
   expect(await dispatchPlan(id, 'catalog')).toMatchObject({ status: 'running', reused: true, claim: { ticketId, assignmentId, session } })
   await expect(h.runTool(session, 'orchestrator_report', { state: 'ready', summary: 'Resumed writer can report.' })).resolves.toBeDefined()
-})
-
-it('fences the launch of an already claimed successor while its delivered predecessor is paused', async () => {
-  const { id, catalogClaim, accountsClaim } = await dispatchedFanIn()
-  const { plans, engine, store } = h.runtime
-  const deliver = planDeliveryWriter(plans, ticketId => engine.closePlanTicket(ticketId))
-  for (const [nodeId, claim] of [['catalog', catalogClaim], ['accounts', accountsClaim]] as const) {
-    await h.runTool(claim.session, 'orchestrator_report', { state: 'ready', summary: 'Ready for formal delivery.' })
-    // Start at the trusted delivery boundary. Git verification is covered by the mainline queue tests.
-    deliver.deliver(id, nodeId, receiptFor(nodeId, claim))
-  }
-  await h.runtime.idle()
-  const settings = store.settings()
-  store.saveSettings({ ...settings, paused: true })
-  const claim = h.runtime.planDispatcher.dispatch(id, 'dashboard').claim!
-  const control = (action: 'pause' | 'resume') => {
-    const hub = h.runtime.masterId, { ticketId } = catalogClaim
-    h.sendUserMessage(hub, `${action === 'pause' ? 'Pause' : 'Resume'} Ticket ${ticketId}`)
-    return h.runTool(hub, 'orchestrator_plan_control', { action, planId: id, scope: { kind: 'ticket', ticketId } })
-  }
-  const deliveries = () => h.deliveries.mock.calls.filter(([call]) => call.sessionId === claim.session && call.text.startsWith('{'))
-  expect(await control('pause')).toMatchObject({ actions: expect.arrayContaining([
-    expect.objectContaining({ kind: 'dispatch', nodeId: 'dashboard', ticketId: claim.ticketId }),
-  ]) })
-  await h.runtime.settings.pause(false, 'panel')
-  await h.runtime.idle()
-  expect(await dispatchPlan(id, 'dashboard')).toMatchObject({ status: 'blocked', reason: 'Paused by Plan control', claim })
-  expect(deliveries()).toHaveLength(0)
-  await h.restart()
-  await h.runtime.idle()
-  expect(deliveries()).toHaveLength(0)
-  await control('resume')
-  await h.runtime.idle()
-  expect(deliveries()).toHaveLength(1)
-  expect(await dispatchPlan(id, 'dashboard')).toMatchObject({ status: 'running', claim: { ticketId: claim.ticketId, assignmentId: claim.assignmentId } })
 })
 
 it('records a dispatched Worker while paused even when its local start receipt was interrupted', async () => {

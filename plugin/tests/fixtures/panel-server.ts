@@ -6,6 +6,11 @@ import { afterEach, beforeEach, expect, vi } from 'vitest'
 import { z } from 'zod'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { Api, ApiResponse, RouteParams } from '../../src/app/api.ts'
+import type { CreateProjectInput, CreateProjectResult, OnboardingView, ProjectView, ProjectsView, RuntimeView,
+  SelectProjectResult } from '../../src/app/installation-api.ts'
+import type { RuntimeModeView } from '../../src/app/runtime-mode.ts'
+import type { AttentionSummary } from '../../src/app/scoped-attention.ts'
+import type { PlanGraphView } from '../../src/app/views/plans.ts'
 import { SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInPart, builtInParts, composePrompt, composeSkill, defaultPrompts,
   environmentSection, policySection, promptParts, SPLITTER_SKILL_KEY } from '../../src/app/prompts.ts'
 import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, SourceStatusRow, SourceView, StateView, ThreadPageView,
@@ -83,9 +88,29 @@ const KINDS = [feishuKind, githubKind] as unknown as SourceKind[]
 export const MACHINE = { stateDir: '/srv/dsh-superagent', promptMaxChars: 100000, admissionContextMaxPages: 10,
   admissionContextTimeoutMs: 15000 }
 
+/** Installation management views; while absent the installation routes answer `installationUnavailable` as an older host does. */
+export interface InstallationState {
+  onboarding: OnboardingView
+  projects: ProjectsView
+  runtime: RuntimeView
+  mode?: RuntimeModeView
+}
 type Settings = ReturnType<typeof SettingsSchema.parse>
 export interface PanelServer {
   projectId?: string
+  installation?: InstallationState
+  /** Answers `POST onboarding/github/verify`; the default accepts the given CLI. */
+  verifyGithub?: (cli: string) => OnboardingView
+  /** Answers `POST projects`; the default registers the project and mounts it. */
+  createProject?: (input: CreateProjectInput) => CreateProjectResult | Refusal
+  /** Answers `POST projects/:projectId/select`; the default marks the project active. */
+  selectProject?: (projectId: string) => SelectProjectResult | Refusal
+  /** Plan graphs the plan routes answer; while absent they keep refusing with `noProject`. */
+  plans?: PlanAnswer[]
+  /** Plan ids whose detail read refuses, as a project with one unreadable plan would. */
+  failPlans?: string[]
+  /** The project-scoped attention the rail reads; the default has nothing running and nobody waiting. */
+  attention?: AttentionSummary
   joined?: Record<string, string>; joining?: Record<string, string>
   joinError?: string
   settings: Settings; revisions: Record<string, number>
@@ -162,12 +187,16 @@ function sourceStatuses(): SourceStatusRow[] {
       dropped: server.dropped.filter(item => item.channel.source === kind.kind && item.dropped.at >= dayAgo()) }
   })
 }
-const stateView = (): StateView => ({
-  setup: server.setup, load: { running: server.setup.problem ? 0 : 2, queued: 0, maxWorkers: server.settings.executor.maxWorkers },
-  masterId: server.prompts.masterId, paused: server.settings.paused, ...(server.projectId ? { projectId: server.projectId } : {}),
-  // The panel does not read health; the service script does.
-  health: {},
-})
+const stateView = (): StateView => {
+  // An installation fixture mounts the project its runtime reports, so `GET state` and `GET runtime` never disagree.
+  const projectId = server.projectId ?? server.installation?.runtime.projectId ?? undefined
+  return {
+    setup: server.setup, load: { running: server.setup.problem ? 0 : 2, queued: 0, maxWorkers: server.settings.executor.maxWorkers },
+    masterId: server.prompts.masterId, paused: server.settings.paused, ...(projectId ? { projectId } : {}),
+    // The panel does not read health; the service script does.
+    health: {},
+  }
+}
 const settingsView = (): ApiResponse<'GET settings'> => ({
   policyVersion: 'abcdef1234567890',
   runLimitConfiguration: effectiveRunLimits(server.settings.executor),
@@ -304,9 +333,38 @@ function initial(): PanelServer {
   }
 }
 
+/** What `GET plans/:id` answers: the graph without its prompt context, with its node edges. */
+type PlanAnswer = Omit<PlanGraphView, 'context'> & { edges: { from: string; to: string }[] }
+export const IDENTITY = { id: 42, login: 'hub-user', noreply: 'hub-user@users.noreply.github.com' }
+export const projectView = (fields: Partial<ProjectView> = {}): ProjectView =>
+  ({ id: 'p1', repository: 'acme/widgets', workspace: '/work/widgets', hubSessionId: 'hub-1', ...fields })
+/** An installation that passed onboarding and has one mounted project. */
+export function installationState(overrides: Partial<InstallationState> = {}): InstallationState {
+  const project = projectView()
+  return {
+    onboarding: { status: 'ready', identity: IDENTITY },
+    projects: { activeProjectId: project.id, projects: [project] },
+    runtime: { mode: 'desktop', status: 'ready', reason: null, projectId: project.id, resumedFrom: null },
+    mode: { mode: 'desktop', revision: 'a'.repeat(64), writable: false },
+    ...overrides,
+  }
+}
+/** One registered plan with explicit per-role stats and summary counts. */
+export function planGraph({ id = 'plan-a', backend = { total: 0, delivered: 0 }, frontend = { total: 0, delivered: 0 },
+  running = 0, awaitingHuman = 0, status = 'in-progress' }: {
+  id?: string; backend?: { total: number; delivered: number }; frontend?: { total: number; delivered: number }
+  running?: number; awaitingHuman?: number; status?: PlanGraphView['summary']['status']
+} = {}): PlanAnswer {
+  return { id, handoffId: `h-${id}`, specId: `s-${id}`, status: 'registered', features: [], nodes: [], revision: 1, goal: '',
+    frontier: [], stats: { backend, frontend }, edges: [], backendCount: backend.total, frontendCount: frontend.total,
+    summary: { status, running, awaitingHuman } }
+}
+
 /** A refusal response carrying the host's HTTP status code and JSON error body. Returned by route handlers when a request is rejected. */
-class Refusal { constructor(readonly status: 400 | 404 | 409 | 500, readonly body: Record<string, unknown>) {} }
+export class Refusal { constructor(readonly status: 400 | 404 | 409 | 500, readonly body: Record<string, unknown>) {} }
 const refuse = (status: Refusal['status'], error: string, more: Record<string, unknown> = {}) => new Refusal(status, { error, ...more })
+/** A route refusal a test returns from an installation hook, with the host's status and error code. */
+export const refusal = (status: Refusal['status'], error: string, more: Record<string, unknown> = {}) => refuse(status, error, more)
 type Query<K extends keyof Api> = Api[K] extends { query?: infer Q } ? keyof NonNullable<Q> & string : never
 type Body<K extends keyof Api> = Api[K] extends { body: infer B } ? B : undefined
 interface Request<K extends keyof Api> { params: RouteParams<K>; query: Partial<Record<Query<K>, string>>; body: Body<K> }
@@ -323,14 +381,50 @@ const noProject = () => refuse(409, 'No managed project is mounted.', { code: 'n
 const stagedPromptConfigs = new WeakMap<PanelServer, Map<number, PromptsView['current']['config']>>()
 
 const ROUTES: { [K in keyof Api]: Route<K> } = {
-  'GET runtime': { answer: installationUnavailable },
-  'GET runtime/mode': { answer: installationUnavailable },
+  'GET runtime': { answer: () => server.installation?.runtime ?? installationUnavailable() },
+  'GET runtime/mode': { answer: () => server.installation?.mode ?? installationUnavailable() },
   'PUT runtime/mode': { body: true, answer: installationUnavailable },
-  'GET onboarding': { answer: installationUnavailable },
-  'POST onboarding/github/verify': { body: true, answer: installationUnavailable },
-  'GET projects': { answer: installationUnavailable },
-  'POST projects': { body: true, answer: installationUnavailable },
-  'POST projects/:projectId/select': { answer: installationUnavailable },
+  'GET onboarding': { answer: () => {
+    const installation = server.installation
+    if (!installation) return installationUnavailable()
+    const view = installation.onboarding
+    if (view.status !== 'ready' && view.status !== 'models-required') return view
+    // As on the host, readiness includes both development models, so saving them ends the step.
+    const { backendModel, frontendModel } = server.settings.executor
+    const missing: ('backend' | 'frontend')[] = []
+    if (!backendModel) missing.push('backend')
+    if (!frontendModel) missing.push('frontend')
+    return missing.length ? { status: 'models-required', identity: view.identity, missing } : { status: 'ready', identity: view.identity }
+  } },
+  'POST onboarding/github/verify': { body: true, answer: ({ body }) => {
+    const installation = server.installation
+    if (!installation) return installationUnavailable()
+    const answer = server.verifyGithub?.(body.cli) ?? { status: 'ready' as const, identity: IDENTITY }
+    // A refused candidate leaves the saved identity alone, as on the host.
+    if (answer.status !== 'blocked') installation.onboarding = answer
+    return answer
+  } },
+  'GET projects': { answer: () => server.installation?.projects ?? installationUnavailable() },
+  'POST projects': { body: true, answer: ({ body }) => {
+    const installation = server.installation
+    if (!installation) return installationUnavailable()
+    if (server.createProject) return server.createProject(body)
+    const project = projectView({ id: `p${installation.projects.projects.length + 1}`, repository: body.repository,
+      workspace: body.workspace })
+    installation.projects = { activeProjectId: project.id, projects: [...installation.projects.projects, project] }
+    installation.runtime = { ...installation.runtime, projectId: project.id, status: 'ready', reason: null }
+    return { project, reused: false, restarting: false }
+  } },
+  'POST projects/:projectId/select': { answer: ({ params }) => {
+    const installation = server.installation
+    if (!installation) return installationUnavailable()
+    if (server.selectProject) return server.selectProject(params.projectId)
+    const project = installation.projects.projects.find(item => item.id === params.projectId)
+    if (!project) return refuse(404, 'Project not found.', { code: 'projectNotFound' })
+    installation.projects = { ...installation.projects, activeProjectId: project.id }
+    installation.runtime = { ...installation.runtime, projectId: project.id, status: 'ready', reason: null }
+    return { project, restarting: false }
+  } },
   'POST hub/rotate': { answer: installationUnavailable },
   'GET hub/conversation': { query: ['sessionId'], answer: installationUnavailable },
   'GET topic-binding': { answer: installationUnavailable },
@@ -339,11 +433,21 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'POST settings-confirmations': { body: true, answer: installationUnavailable },
   'GET settings-confirmations/:id': { answer: installationUnavailable },
   'POST settings-confirmations/:id/approve': { body: true, answer: installationUnavailable },
-  'GET attention/summary': { query: ['planId'], answer: installationUnavailable },
+  'GET attention/summary': { query: ['planId'], answer: () => server.installation
+    ? server.attention ?? { planId: null, running: 0, awaitingHuman: 0, message: '', actions: [] } : installationUnavailable() },
   'GET attention/credentials/:id': { answer: installationUnavailable },
   'POST attention/credentials/:id/verify': { body: true, answer: installationUnavailable },
-  'GET plans': { query: ['offset', 'limit'], answer: noProject },
-  'GET plans/:id': { query: ['view', 'role'], answer: noProject },
+  'GET plans': { query: ['offset', 'limit'], answer: ({ query }) => {
+    if (!server.plans) return noProject()
+    const offset = Number(query.offset ?? 0), limit = Number(query.limit ?? 20)
+    const items = server.plans.slice(offset, offset + limit).map(plan => ({ id: plan.id, handoffId: plan.handoffId, specId: plan.specId }))
+    return { items, total: server.plans.length, next_offset: offset + limit < server.plans.length ? offset + limit : null }
+  } },
+  'GET plans/:id': { query: ['view', 'role'], answer: ({ params }) => {
+    if (!server.plans) return noProject()
+    if (server.failPlans?.includes(params.id)) return refuse(500, 'The plan could not be read.')
+    return server.plans.find(plan => plan.id === params.id) ?? refuse(404, 'Unknown plan', { code: 'unknownPlan' })
+  } },
   'GET plans/:id/nodes/:nodeId': { answer: noProject },
   'GET tickets/:id/delivery-check': { answer: noProject },
   'GET tickets/:id/actions/:commit': { answer: noProject },

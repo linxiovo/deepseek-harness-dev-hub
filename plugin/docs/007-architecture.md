@@ -513,11 +513,15 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/feishu-image.ts` | Reads a Feishu message's image as an attachment for the assessing Session |
 | `src/client/index.tsx` | The client plugin entry: the sidebar entry, the main panel and the page in DeepSeek Harness's Plugin Manager |
 | `src/client/hub-conversation.ts` | Follows a retired Hub to its published successor inside the mounted project's native Web conversation |
-| `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
-| `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
+| `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route, inside the hub shell that puts the project rail around them |
+| `src/client/hub.tsx` | The installation reads the hub shell shares — GitHub onboarding, the project catalog and the runtime — read together, with the refusal wording the panel owns |
+| `src/client/onboarding.tsx` | The first-run guide: verify GitHub, save the backend, frontend and optional lightweight models, state the presets and the runtime window, then register the first project |
+| `src/client/projects.tsx` | The project rail with the mounted project's counts, and the form that registers a local checkout with its GitHub repository |
+| `src/client/progress.tsx` | Per-role delivery progress of the mounted project, summed from each plan's own stats and partial when a plan cannot be read |
+| `src/client/provider.tsx` | What every page reads from its host: copy, scoped and installation calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
 | `src/client/api.ts` | Calls and polls of the management API, typed by `src/app/api.ts`, and the Decision filters of the Eval status |
 | `src/client/route.ts` | The tabs, the settings groups, the typed routes that `parseRoute` reads, and the route memory with the settings group opened last |
-| `src/client/overview.tsx` | The overview |
+| `src/client/overview.tsx` | The overview: who waits for a person, problems, activity, Executor load and the hub's delivery progress |
 | `src/client/source.tsx`, `trigger.tsx`, `eval.tsx`, `execution.tsx` | One file per stage: its status, and its settings where it has some |
 | `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments |
 | `src/client/settings.tsx` | The Settings tab: the group navigation and the group on screen |
@@ -615,6 +619,7 @@ The TypeScript build configuration uses tsdown's automatic loader. The `unrun` d
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, verified Session navigation, validated project/Ticket deep links and route memory, the local controls, and the panel's imports, which have no cycle |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |
+| `tests/panel-onboarding.spec.tsx`, `tests/panel-hub.spec.tsx` | The first-run guide — a refused GitHub check as a result, the whole Executor block saved, a moved revision, the presets and the first project — and the project workspace: the rail, a switch that waits for the mount, per-role progress from plan stats, and the old-host fallback |
 | `tests/draft.spec.ts`, `tests/prompt-config.spec.ts`, `tests/markdown.spec.ts`, `tests/marks.spec.ts` | Draft states, merges and the save bar's line; the prompt configuration by section and the line diff; the Markdown subset and its links; the mark of every state the views classify |
 | `tests/locales.spec.ts`, `tests/styles.spec.ts` | The copy in both languages, the stylesheet |
 | `tests/class-docs.spec.ts` | Every class in `src` has a JSDoc block before it |

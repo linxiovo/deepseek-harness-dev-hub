@@ -128,6 +128,13 @@ export function caller(messages: () => ApiMessages, projectId?: string, signal?:
 
 export type StateView = ApiResponse<'GET state'>
 export type SetupView = StateView['setup']
+export type OnboardingView = ApiResponse<'GET onboarding'>
+export type ProjectsView = ApiResponse<'GET projects'>
+export type ProjectView = ProjectsView['projects'][number]
+export type RuntimeView = ApiResponse<'GET runtime'>
+export type RuntimeModeView = ApiResponse<'GET runtime/mode'>
+export type CreateProjectResult = ApiResponse<'POST projects'>
+export type SelectProjectResult = ApiResponse<'POST projects/:projectId/select'>
 export type SettingsView = ApiResponse<'GET settings'>
 export type Settings = { [B in keyof SettingsView['blocks']]: SettingsView['blocks'][B]['value'] }
 export type SourceView = SettingsView['sources'][number]

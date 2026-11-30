@@ -380,3 +380,38 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-admission-slot { display: inline-flex; flex: none; width: 16px; }
 .dt-info-warn { color: var(--dsw-alias-state-warn-primary); }
 .dt-field-segmented { max-width: 240px; }
+/* Hub shell: the project rail beside the pages, and the first-run guide. */
+.dt-hub { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 32px; align-items: start; max-width: 1240px; margin: 0 auto; padding-bottom: 48px; }
+.dt-hub > .dt-column { max-width: 960px; margin: 0; padding-bottom: 0; display: flex; flex-direction: column; gap: 24px; }
+.dt-hub-rail { position: sticky; top: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.dt-hub-rail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dt-hub-rail-title { font-size: 13px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.dt-hub-projects { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.dt-hub-project { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.dt-hub-project:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+.dt-hub-project:disabled { cursor: default; opacity: 0.6; }
+.dt-hub-project[aria-current='true'] { background: var(--dsw-alias-bg-module-platform); }
+.dt-hub-project-name { font-size: 13px; line-height: 18px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-hub-project-path { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-hub-facts { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 2px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-caption); }
+.dt-hub-fact { display: inline-flex; align-items: center; gap: 4px; }
+.dt-hub-notice { margin: 0; padding: 8px 12px; border-radius: 10px; background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px; }
+.dt-onboarding { display: flex; justify-content: center; padding-top: clamp(24px, 8vh, 72px); }
+.dt-onboarding-card { width: min(640px, 100%); display: flex; flex-direction: column; gap: 24px; }
+.dt-onboarding-title { margin: 0 0 4px; font-size: 20px; line-height: 28px; font-weight: 600; }
+.dt-onboarding-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.dt-onboarding-step { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-caption); }
+.dt-onboarding-step[data-state='current'] { color: var(--dsw-alias-label-primary); font-weight: 500; }
+.dt-onboarding-step[data-state='done'] { color: var(--dsw-alias-label-secondary); }
+.dt-onboarding-step-index { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid currentColor; font-size: 11px; }
+.dt-onboarding-body { display: flex; flex-direction: column; gap: 12px; }
+.dt-onboarding-models { display: flex; flex-direction: column; gap: 16px; }
+.dt-form-actions { display: flex; align-items: center; gap: 8px; }
+.dt-check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+.dt-check input { margin: 2px 0 0; }
+@container (max-width: 860px) {
+  .dt-hub { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .dt-hub-rail { position: static; }
+  .dt-hub-projects { flex-direction: row; overflow-x: auto; }
+  .dt-hub-project { min-width: 180px; }
+}

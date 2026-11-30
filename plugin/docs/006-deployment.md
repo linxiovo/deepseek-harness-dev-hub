@@ -193,7 +193,7 @@ Each profile stores logs and control files under `.artifacts/`:
 - Startup logs: `dsh-superagent-<profile>-<date>-<time>-<pid>.log`, where the pid belongs to the script. The newest 20 are kept.
 - Control files: `control/profiles/<profile>/`, containing the stop marker, lock and process id.
 
-Open the URL printed in the log, then choose **Superagent** in the sidebar.
+Open the URL printed in the log, then choose **Development Hub** in the sidebar.
 
 During a local Harness UI smoke check, if the UI reports `dsh web authentication required; reopen the URL printed by dsh web`, the operator must reopen and authenticate through the exact URL printed by the current launch before starting the task. The agent pauses instead of bypassing authentication; never continue a task unauthenticated. A restart invalidates an earlier login URL, and a project or repository link does not grant or replace authentication. Do not paste the authentication query string into a task, transcript, log or ticket.
 

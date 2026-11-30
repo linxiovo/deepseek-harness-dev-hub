@@ -1,8 +1,22 @@
 # 005 Panel
 
-Open **Superagent** in the DeepSeek Harness Web sidebar to supervise the agent. The panel prioritizes work that needs a person, then system health and history. This document builds on [000 Philosophy](000-philosophy.md) through [004 Prompts](004-prompts.md).
+Open **Development Hub** in the DeepSeek Harness Web sidebar to supervise the agent. The panel prioritizes work that needs a person, then system health and history. This document builds on [000 Philosophy](000-philosophy.md) through [004 Prompts](004-prompts.md).
 
 The backend routes for the panel and conversation extensions are documented in `022-panel-api.md`.
+
+## First run and projects
+
+Until a project is registered, the entry shows a three-step guide instead of the tabs:
+
+1. **Connect GitHub.** Enter the GitHub CLI command or absolute path that is already signed in on the host; the field takes no token. A refused check is shown on its step with the setup problem, and projects stay uncreatable until a check passes.
+2. **Assign models.** The backend and frontend models are both required; the lightweight model is optional. Saving writes the whole Execution block, so fields the guide does not show keep their saved values, and a revision that moved under the guide asks for a refresh instead of resending the draft.
+3. **Confirm presets.** The step states the effective concurrency and token budgets, where `null` reads as no cap, the stagnation rule and the runtime window: a desktop install pauses tasks and listening when the computer shuts down or the app closes, while a 24/7 server keeps them running. After confirming, the same step registers the first project from a GitHub repository, an absolute local checkout and a base ref.
+
+Every page is then wrapped in a project rail. The mounted project shows how many Tickets wait for a person, how many run and whether its Sources listen. Another project reads **Not mounted**: the host polls and executes only the mounted project, so the panel neither guesses its numbers nor fills in zeros.
+
+Overview adds delivery progress: delivered and total backend and frontend nodes summed from the stats of every registered plan, with the plans awaiting a person. A plan that cannot be read is reported as unread rather than zero, and a plan still in progress with people to answer is shown as running work, not as stopped.
+
+A host that answers `installationUnavailable` has no project management; the panel keeps its original tabs and shows no rail.
 
 ## Three questions
 

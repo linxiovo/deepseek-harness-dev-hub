@@ -1055,7 +1055,8 @@ function workerGateFor(root: Context): WorkerGate {
   /** Returns a tool registrar for `agent` that renders tool output as JSON text and attaches `output.image` as an image when present. */
   private registerTool(agent: Agent, binding: SessionBinding): RegisterTool {
     return (name, description, schema, execute) => {
-      binding.disposers.push(agent.ctx.tools.register({ name, description, parameters: z.toJSONSchema(schema),
+      // Function tools take named arguments; Zod omits the outer type for unions of objects.
+      binding.disposers.push(agent.ctx.tools.register({ name, description, parameters: { type: 'object', ...z.toJSONSchema(schema) },
         output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => {
           const text = { type: 'text' as const, text: JSON.stringify(value) }
           const image = value && typeof value === 'object' && 'image' in value ? (value as { image: never }).image : undefined

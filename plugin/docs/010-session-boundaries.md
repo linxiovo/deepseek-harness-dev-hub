@@ -14,6 +14,8 @@ The Hub's coordination tools are registered by `mainTools` in `src/app/tools/mai
 
 If DeepSeek Harness selects another preset for the main Session before its first turn, `Sessions` selects `ROUTER_PRESET` again. A main Session the host creates or reloads is decorated with the runtime restriction, so it cannot recover shell, job or write tools even when the profile mounts one.
 
+Model-facing function tools declare their parameters as a top-level object, including tools with multiple action shapes. The action variants and server-side input checks still apply.
+
 The Hub also owns `orchestrator_handoff_confirm`, `orchestrator_handoff_answer`, `orchestrator_plan_context`, `orchestrator_plan_question` and `orchestrator_plan_answer`. Neither planning Session owns these tools. [009 Handoff](009-handoff.md) describes the planner and splitter scopes; they submit only their own planning artifact, never issue a Channel reply or start a Worker. Planner questions still use `orchestrator_handoff_answer`.
 
 On a mounted project, only the Hub has `orchestrator_maintenance` and the Stage 2 event resources. Maintenance authority and the distinction between native inputs and relays are defined in [Stage 2 maintenance](009-handoff.md#stage-2-maintenance).
@@ -111,7 +113,7 @@ The agreed contract for this boundary:
 
 - The Hub coordinates and inspects through its own tools: it has no shell, job or file-write tool, its inherited surface is restricted to `HUB_TOOLS`, and external Channel replies use `orchestrator_reply`; host-side acceptance acknowledgement separately queues an outbox message. Channel-less Plan questions and their explicitly addressed answers stay in Harness.
 - A Worker takes a person's request up internally (`orchestrator_ack`), reports internally, and has no Channel send path; the `gh` and `lark-cli` shims refuse the by-name CLI sends that the CLI guard lists.
-- When a Ticket ends, every work tool refuses further calls at any depth. A reloaded child stays guarded while its persisted ancestry is verified, including when a read fails. The Executor cancels the turn, collects tracked jobs across all non-`external` descendants before `drainChildren`, and cancels any descendant still loaded afterward.
+- When a Ticket ends, every work tool refuses further calls at any depth. A reloaded child stays guarded while its persisted ancestry is verified, including when a read fails. The Executor collects tracked jobs across local descendants, interrupts the host's running descendants, and also stops independently loaded child turns. A temporary hold waits for the tree to settle without permanently closing it to new work after resumption.
 - Normal development keeps its network, dependency installs, `web_search` and the two read-only Context7 MCP tools in `DEV_MCP_TOOLS`; no other MCP tool is allowed.
 - Not covered: escape through absolute paths, raw HTTP or substitute credentials; a container, network or OS-user isolation; stopping a process that left the job and shim tracking.
 

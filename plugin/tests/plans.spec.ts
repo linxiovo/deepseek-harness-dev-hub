@@ -1311,9 +1311,9 @@ it('retries a timed-out Worker drain on the same resume command', async () => {
   })
   const child = h.subagents.spawn(session), release = Promise.withResolvers<void>()
   const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>()
-  const drain = h.subagents.service.drainChildren
-  drain.mockImplementationOnce(async () => { first.resolve(); await release.promise })
-    .mockImplementationOnce(async () => { second.resolve(); await release.promise })
+  h.subagents.service.interrupt.mockImplementationOnce(() => {}).mockImplementationOnce(() => {})
+  h.subagents.service.waitForTreeWork.mockImplementationOnce(async () => { first.resolve(); await release.promise; return true })
+    .mockImplementationOnce(async () => { second.resolve(); await release.promise; return true })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     h.sendUserMessage(hub, `Pause Ticket ${ticketId}`)

@@ -2366,13 +2366,14 @@ it('cancels an in-flight recovered grandchild after ticket close when its stored
 
   const catalogRead = Promise.withResolvers<void>()
   mountedRuntime.ctx.reflect.provide('subagents', {
-    listChildren: async (parent: string) => {
-      if (parent === sessionId) return [{ id: missingParent, mode: 'continuable' }]
-      if (parent === missingParent) { catalogRead.resolve(); return [{ id: grandchild, mode: 'continuable' }] }
-      return []
+    listDescendants: async (parent: string) => {
+      if (parent !== sessionId) return []
+      catalogRead.resolve()
+      return [{ id: missingParent, kind: 'child', mode: 'continuable', activity: 'inactive' },
+        { id: grandchild, kind: 'child', mode: 'continuable', activity: 'inactive' }]
     },
-    waitForChildren: async () => false,
-    drainChildren: async () => {},
+    waitForTreeWork: async () => false,
+    interrupt: () => {},
   })
   const agent = agents.get(grandchild)!
   const turn = new AbortController()
@@ -2418,19 +2419,12 @@ it('stops a deep child\'s tracked shell process before it can finish writing aft
     agent.session.header = { parentSession: owner }
     await sdk.parallel('agent/created', { agent } as never)
   }
-  // The SDK's direct-child release disposes the selected child's descendants too; the job registry remains session-owned.
-  const children = new Map([[sessionId, [parent]], [parent, [deepest]]])
+  // Interrupting a local child is scoped to that child; its tracked jobs must be collected first.
   const drained = Promise.withResolvers<void>()
   const subagents = {
-    listChildren: async (owner: string) => (children.get(owner) ?? []).map(id => ({ id })),
-    waitForChildren: async () => false,
-    drainChildren: async (_owner: unknown, ids: readonly string[]) => {
-      for (const id of ids) {
-        agents.delete(id)
-        for (const descendant of children.get(id) ?? []) agents.delete(descendant)
-      }
-      drained.resolve()
-    },
+    listDescendants: async (owner: string) => owner === sessionId ? [parent, deepest].map(id => ({ id, kind: 'child', mode: 'continuable', activity: 'running' })) : [],
+    waitForTreeWork: async () => { drained.resolve(); return false },
+    interrupt: (id: string) => { agents.delete(id) },
   }
   services.subagents = subagents
   sdk.reflect.provide('subagents', subagents)

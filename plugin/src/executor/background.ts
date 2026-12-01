@@ -13,11 +13,13 @@ interface Jobs {
   kill(id: string, caller: string, reason?: string): unknown
   readonly events: { subscribe(filter: { owner: string }, listener: (event: { type: string }) => void): () => void }
 }
-/** What the Executor uses of DSH's subagents: joining a worker's subagents that work, its subagents, and releasing them. */
+/** The DSH subagent runtime methods needed to stop or join one Worker's tree. */
+type Descendant = { kind: 'child'; id: SessionId; mode: string; activity: 'running' | 'inactive' }
+  | { kind: 'diagnostic'; id: SessionId; reason: string }
 interface Subagents {
-  waitForChildren(parent: Agent): Promise<boolean>
-  listChildren(parentSessionId: string): Promise<readonly { id: string; mode?: string }[]>
-  drainChildren(parent: Agent, childIds: readonly string[]): Promise<void>
+  waitForTreeWork(root: Agent): Promise<boolean>
+  listDescendants(root: SessionId, signal: AbortSignal): Promise<readonly Descendant[]>
+  interrupt(id: SessionId, authority: { kind: 'ancestor'; agent: Agent }): void
 }
 /** How long a stop waits for a killed job to end, collecting its end so the worker is not woken to hear of it. */
 const KILL_WAIT_MS = 10_000
@@ -49,7 +51,7 @@ const joins = new WeakMap<Agent, Promise<boolean>>()
 function childrenEnd(subagents: Subagents, agent: Agent): Promise<boolean> {
   let join = joins.get(agent)
   if (!join) {
-    join = subagents.waitForChildren(agent).finally(() => { joins.delete(agent) })
+    join = subagents.waitForTreeWork(agent).finally(() => { joins.delete(agent) })
     joins.set(agent, join)
   }
   return join
@@ -138,72 +140,58 @@ export async function collectJob(ctx: Context, sessionId: string, job: { id: str
   return undefined
 }
 
-/**
- * Stop descendant-owned jobs before the SDK releases its direct managed children (and their subtrees). A descendant can
- * be loaded behind an unloaded parent. For credential suspension the calling tool can itself be on the worker's turn;
- * cancel that turn but leave joining it to the executor's separate writer-release barrier.
- */
+/** Stop tracked descendant jobs and executions without closing the tree to future work on the same Worker. */
 export async function stopSubagents(ctx: Context, root: Agent | string, keepInbox = false, suspending = false): Promise<void> {
   const subagents = subagentsOf(ctx)
   if (!subagents) return
-  const sessionId = typeof root === 'string' ? root : root.id
-  let agent = typeof root === 'string' ? ctx.agents.get(root as SessionId) : root
-  if (agent && agent.id !== sessionId) throw new Error(`Cannot stop descendants of ${sessionId} through another Session`)
-  const direct = await subagents.listChildren(sessionId)
-  // External activations have no local Agent. The SDK accepts absent/historical ids as no-ops and checks ownership.
-  const release = direct.filter(child => suspending || (child.mode !== 'external' && ctx.agents.get(child.id as SessionId))).map(child => child.id)
-  const failures: unknown[] = []
-  const pending = direct.filter(child => child.mode !== 'external').map(child => child.id)
-  const seen = new Set([sessionId, ...pending])
-  for (let index = 0; index < pending.length; index++) {
-    try {
-      for (const child of await subagents.listChildren(pending[index]!)) {
-        if (child.mode === 'external' || seen.has(child.id)) continue
-        seen.add(child.id); pending.push(child.id)
-      }
-    } catch (error) { failures.push(error) }
+  const sessionId = (typeof root === 'string' ? root : root.id) as SessionId
+  let agent = typeof root === 'string' ? ctx.agents.get(sessionId) : root
+  const children: Extract<Descendant, { kind: 'child' }>[] = [], failures: unknown[] = []
+  for (const row of await subagents.listDescendants(sessionId, AbortSignal.timeout(DRAIN_LIMIT_MS))) {
+    if (row.kind === 'child') children.push(row)
+    else if (suspending) failures.push(new Error(`Cannot verify descendant ${row.id}: ${row.reason}`))
   }
-  if (registry(ctx)) await Promise.all(pending.map(id => killJobs(ctx, id, 'Subagent released by its worker')
+  const local = children.filter(child => child.mode !== 'external')
+  await Promise.all(local.map(({ id }) => killJobs(ctx, id, 'Subagent released by its worker')
     .catch((error: unknown) => { failures.push(error) })))
-  // External activations in particular have no loaded Agent to cancel individually. Never infer release from absence.
-  if (suspending && !agent && release.length) {
-    try {
-      const resolved = await ctx.sessionController.resolveAgent(sessionId as SessionId)
-      if ('error' in resolved || resolved.agent.id !== sessionId) throw new Error(`Cannot restore ${sessionId} to drain its descendants`)
-      agent = resolved.agent
-    } catch (error) { failures.push(error) }
+  // External activations have no local Session; interrupting an already ended one is a no-op.
+  const active = children.filter(child => child.mode === 'external' || child.activity === 'running' || ctx.agents.get(child.id)?.status === 'running')
+  if (!agent && active.length) {
+    const restored = await ctx.sessionController.resolveAgent(sessionId)
+    if ('error' in restored) throw new Error(`Cannot restore ${sessionId} to stop its descendants`)
+    agent = restored.agent
   }
-  if (agent && release.length) {
-    try {
-      if (await until(subagents.drainChildren(agent, release), undefined, DRAIN_LIMIT_MS) === false && suspending) {
-        throw new Error(`Subagents of ${sessionId} did not drain`)
-      }
+  if (agent && (agent.id !== sessionId || ctx.agents.get(sessionId) !== agent)) throw new Error(`Cannot stop descendants of ${sessionId} through another Session`)
+  if (agent) {
+    for (const child of active) {
+      try { subagents.interrupt(child.id, { kind: 'ancestor', agent }) }
+      catch (error) { failures.push(error) }
     }
-    catch (error) { failures.push(error) }
-    if (agent.status !== 'idle') cancelled.add(agent)
-    try {
+    for (const child of active) {
+      if (child.mode === 'external') continue
+      const loaded = ctx.agents.get(child.id)
+      if (loaded?.status !== 'running') continue
+      if (loaded.id !== child.id) { failures.push(new Error(`Cannot confirm descendant ${child.id} through another Session`)); continue }
+      try { loaded.cancel({ kind: 'parent' }, { keepInbox }) }
+      catch (error) { failures.push(error) }
+    }
+    if (active.length || suspending) {
+      try {
+        // drainDescendants permanently closes admission for this root; Workers may resume in the same Session.
+        const localTurns = active.flatMap(child => child.mode === 'external' ? [] : [ctx.agents.get(child.id)?.whenIdle()])
+        const stopped = await until(Promise.all([subagents.waitForTreeWork(agent), ...localTurns]), undefined, DRAIN_LIMIT_MS)
+        if (stopped === false && suspending) throw new Error(`Subagents of ${sessionId} did not stop`)
+      } catch (error) { failures.push(error) }
+    }
+    if (active.length) {
+      if (agent.status !== 'idle') cancelled.add(agent)
       agent.cancel({ kind: 'user' }, { keepInbox })
       if (!suspending) await until(agent.whenIdle(), undefined, DRAIN_LIMIT_MS)
     }
-    catch (error) { failures.push(error) }
   }
-  // A Session restored independently of the subagent manager is not disposed by drainChildren.
-  await Promise.all(pending.map(async id => {
-    const child = ctx.agents.get(id as SessionId)
-    if (!child) return
-    if (child.id !== id) {
-      if (suspending) failures.push(new Error(`Cannot confirm descendant ${id} through another Session`))
-      return
-    }
-    if (child.status === 'idle') return
-    try {
-      child.cancel({ kind: 'parent' }, { keepInbox })
-      if (await until(child.whenIdle(), undefined, DRAIN_LIMIT_MS) === false || (suspending && ctx.agents.get(id as SessionId)?.status === 'running')) {
-        throw new Error(`Subagent ${id} did not stop`)
-      }
-    } catch (error) { failures.push(error) }
-  }))
-  if (suspending && pending.some(id => runningJobs(ctx, id).length)) failures.push(new Error('Descendant shell jobs still running'))
+  if (suspending && local.some(({ id }) => runningJobs(ctx, id).length || ctx.agents.get(id)?.status === 'running')) {
+    failures.push(new Error('Descendants still own running jobs or turns'))
+  }
   if (failures.length) throw new AggregateError(failures, `Stopping the subagents of ${sessionId} failed`)
 }
 

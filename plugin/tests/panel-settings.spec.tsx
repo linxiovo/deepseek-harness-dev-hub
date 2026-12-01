@@ -78,6 +78,32 @@ it('saves the Eval block on the Policy settings and the Executor with its execut
     'settings/executor'])
 })
 
+it.each([String.raw`C:\Projects\widgets`, 'C:/Projects/widgets'])('saves Execution settings with Windows paths (%s)', async repository => {
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  await type(field<HTMLInputElement>(zh.executionRepository), repository)
+  const directory = `${repository}-worktrees`
+  await type(field<HTMLInputElement>(zh.executionDirectory), directory)
+  await click(zh.save)
+  expect(server.settings.executor).toMatchObject({ repository, directory })
+})
+
+it('keeps a registered project’s Windows paths read-only without blocking other Execution settings', async () => {
+  server.projectId = 'project-a'
+  const repository = String.raw`C:\Projects\widgets`
+  server.settings.executor = { ...server.settings.executor, repository }
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  const local = field<HTMLInputElement>(zh.executionRepository), root = field<HTMLInputElement>(zh.executionDirectory)
+  expect(local).toMatchObject({ readOnly: true, value: repository })
+  expect(root.readOnly).toBe(true)
+  await type(field<HTMLInputElement>(zh.maxWorkers), '5')
+  await click(zh.save)
+  expect(server.settings.executor).toMatchObject({ repository, directory: '', maxWorkers: 5 })
+})
+
 it('loads configuration history on demand with localized changes, Source field labels and notified Tickets', async () => {
   server.history = { current: 3, policyVersion: 'abcdef1234567890', items: [{ revision: 3, savedAt: '2026-09-22T00:00:00Z',
     source: 'sync', policyVersion: 'abcdef1234567890', policyChanged: true, notified: [{ id: 't1', title: '修复回归' }], block: 'policy',

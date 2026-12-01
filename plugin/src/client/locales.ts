@@ -573,6 +573,7 @@ const TEXT = {
   executionDirectory: ['工作树根目录', 'Worktree root'],
   executionDirectoryDefault: ['留空时用 {root}', 'Empty uses {root}'],
   executionDirectoryEmpty: ['留空：默认工作树根目录', 'Empty: the default worktree root'],
+  executionPathsBound: ['本地仓库和工作树根目录由项目绑定决定，在此处只读。', 'The project binding sets the local repository and worktree root. They are read-only here.'],
   ticketDirectory: ['分配目录', 'Allocated directory'],
   openThread: ['打开 {source} 原文', 'Open on {source}'],
   executionDirectoryHint: ['每个工单在根目录下获得一棵独立的 Git 工作树，目录名由工单短名和 id 后缀组成，执行器 Session 在其中工作。这里只是工作树根目录，不是权限或安全边界。', 'Each Ticket gets an independent Git worktree below this root, named from its short name and id suffix, where its Executor Session works. This is only the worktree root, not a permission or security boundary.'],

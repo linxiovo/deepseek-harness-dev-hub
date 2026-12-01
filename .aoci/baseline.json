@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T06:34:57Z",
-  "updated_at": "2026-12-01T11:04:37Z",
+  "updated_at": "2026-12-01T14:13:26Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -1817,9 +1817,9 @@
     },
     "plugin/tests/bundle-patch.spec.ts": {
       "role": "observe",
-      "sha256": "6230017ba1ebbaffca759695ad28017303003523d45951461a71c4f3f79e4b8d",
-      "size": 7265,
-      "normalized_sha256": "6230017ba1ebbaffca759695ad28017303003523d45951461a71c4f3f79e4b8d"
+      "sha256": "bb6d992cbbd73c738993333da2b9cff01847384c1a4d8bd72a81cacbe2c72b26",
+      "size": 6736,
+      "normalized_sha256": "bb6d992cbbd73c738993333da2b9cff01847384c1a4d8bd72a81cacbe2c72b26"
     },
     "plugin/tests/cache.spec.ts": {
       "role": "observe",

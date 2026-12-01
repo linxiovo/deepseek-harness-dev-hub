@@ -1,5 +1,5 @@
 /** Admission at DSH's one-stream-per-attempt waterfall, before delegation to the adapter. */
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { isAgentLoopRequest, LlmError, type GenerateOptions, type StreamChunk, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import { addAbortListener } from 'node:events'
 
@@ -15,14 +15,16 @@ interface AdmissionHost {
 
 async function waitForBalance(change: Promise<void>, signal: AbortSignal): Promise<void> {
   const { promise: aborted, reject } = Promise.withResolvers<never>()
-  const listener = addAbortListener(signal, () => reject(new LlmError('Model request cancelled while waiting for quota.', RUN_LIMIT_REFUSAL)))
+  const listener = addAbortListener(signal, () => reject(LlmError.fromFailure({
+    message: 'Model request cancelled while waiting for quota.', code: RUN_LIMIT_REFUSAL,
+  })))
   try { await Promise.race([change, aborted]) }
   finally { listener[Symbol.dispose]() }
 }
 
 /** Throw outside the finish-chunk protocol: even a DSH `always` provider retry policy must not retry admission. */
 function refuse(reason = 'Model request refused by host run limits.'): never {
-  throw new LlmError(reason, RUN_LIMIT_REFUSAL)
+  throw LlmError.fromFailure({ message: reason, code: RUN_LIMIT_REFUSAL })
 }
 
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -56,7 +58,7 @@ function receipt(usage: TokenUsage): TokenUsage | null {
 export function installModelAdmission(context: Context, host: AdmissionHost, lifetime: AbortSignal): () => void {
   let installed = true
   // Runtime owns disposal after draining; Cordis must not detach admission concurrently with its shutdown callback.
-  const remove = context.root.on('llm/stream', (options, next) => {
+  const remove = context[Context.root].on('llm/stream', (options, next) => {
     // Capture at dispatch, not at first pull: the initiating async scope and the Session's prepared route
     // belong to the caller, not necessarily to the consumer that later iterates the returned handle.
     const initiator = context.agents.currentInitiator()
@@ -82,9 +84,11 @@ export function installModelAdmission(context: Context, host: AdmissionHost, lif
         if (!installed || lifetime.aborted || signal?.aborted || options.sessionId !== sessionId || context.agents.get(subject) !== initiator) refuse()
         let decision: ModelAdmission
         try { decision = host.acquire(subject, maximum, signal, loopRequest ? options : undefined) }
-        catch { throw new LlmError('Host could not reserve model usage.', 'SUPERAGENT_USAGE_RESERVATION_FAILED') }
+        catch (cause) {
+          throw LlmError.fromFailure({ message: 'Host could not reserve model usage.', code: 'SUPERAGENT_USAGE_RESERVATION_FAILED' }, { cause })
+        }
         if (decision.admitted) { lease = decision; break }
-        if (decision.requiresOperator) throw new LlmError(decision.reason, 'SUPERAGENT_RUN_LIMIT_CONFIGURATION')
+        if (decision.requiresOperator) throw LlmError.fromFailure({ message: decision.reason, code: 'SUPERAGENT_RUN_LIMIT_CONFIGURATION' })
         if (!decision.wait) refuse(decision.reason)
         waitSignal ??= signal ? AbortSignal.any([signal, lifetime]) : lifetime
         await waitForBalance(decision.wait, waitSignal)
@@ -113,10 +117,11 @@ export function installModelAdmission(context: Context, host: AdmissionHost, lif
         }
       } finally {
         cancellation?.[Symbol.dispose]()
-        try { lease.settle(evidence?.totalTokens ?? null) } catch {
+        try { lease.settle(evidence?.totalTokens ?? null) } catch (cause) {
           // Keep the durable reservation for recovery; a store failure is not a quota refusal or provider retry.
           context.logger.error('Could not persist model usage settlement; reservation retained for restart recovery.')
-          throw new LlmError('Host could not settle model usage. Restart to recover the pending reservation.', 'SUPERAGENT_USAGE_SETTLEMENT_FAILED')
+          throw LlmError.fromFailure({ message: 'Host could not settle model usage. Restart to recover the pending reservation.',
+            code: 'SUPERAGENT_USAGE_SETTLEMENT_FAILED' }, { cause })
         }
       }
     })()

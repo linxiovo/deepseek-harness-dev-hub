@@ -18,6 +18,14 @@ Overview adds delivery progress: delivered and total backend and frontend nodes 
 
 A host that answers `installationUnavailable` has no project management; the panel keeps its original tabs and shows no rail.
 
+## Native conversations and Workspace
+
+**Talk to the Hub** uses the current project's native Hub. Its header shows the mounted repository and live stage, even before the first message, with shortcuts to the right-side Plan DAG and Doc Tree. The native input, model selector, permissions, `@` references and toolbars remain owned by Harness. Only related Hub and Worker rows are decorated in the original Workspace list; their hover cards lead to the matching Plan or node. Other projects, unrelated Sessions and Sessions outside operator access do not get project controls.
+
+The latest completed Hub turn shows current credential and quota blockers. A credential card links to the controlled provider and checks the host verifier without a secret field. Failed verification keeps that work on hold. The quota card distinguishes exhausted, incomplete and reserved usage; project/default increases require a separate versioned proposal and approval. A limit configured separately for a node is not changed by approving the project default. See `015-scoped-attention.md`, `016-run-limits.md` and `019-confirmed-settings.md`. The handoff card and manual confirmation are described in `009-handoff.md#confirmation`.
+
+Plan DAG starts in focus mode, can show the full graph or one role, and opens node evidence without changing the chat. Doc Tree starts on mainline from the Hub, or on the selected Ticket's candidate from its Worker Plan tab. It labels the source and commit, and reopens the same scope's root if navigation detects a changed commit. A missing candidate document does not fall back to mainline. Use the native right-side tabs to keep both views available.
+
 ## Three questions
 
 Opening the panel answers three questions, in this order:

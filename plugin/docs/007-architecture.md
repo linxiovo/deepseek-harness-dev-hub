@@ -419,6 +419,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/migration.ts` | The schema 11 migration: one step from schema 10 that writes every stored record in its current shape |
 | `src/app/effects.ts` | Effects |
 | `src/app/handoffs.ts` | `Handoffs`: the durable project and handoff records, their single question, answer and immutable specification |
+| `src/app/handoff-card.ts`, `src/handoff-brief.ts` | Native action card approval, durable reconciliation, and the strict brief schema shared with direct user confirmation |
+| `src/app/views/conversation.ts` | Mounted Hub stage, Worker progress, current blockers and preset information for native conversation and Workspace contributions |
 | `src/app/topic-binding.ts` | Binds one observed Feishu destination to the selected project and accepts correlated answers from explicitly authorized senders; see `009-handoff.md` |
 | `src/app/settings-confirmations.ts` | Proposal versions, per-request Feishu grants, original-card delivery receipts and atomic settings decisions |
 | `src/app/maintenance.ts` | `Maintenance`: Stage 2 event intake, rule-based registration, recovery relays and durable feedback associations; see `009-handoff.md#stage-2-maintenance` |
@@ -513,6 +515,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/feishu-image.ts` | Reads a Feishu message's image as an attachment for the assessing Session |
 | `src/client/index.tsx` | The client plugin entry: the sidebar entry, the main panel and the page in DeepSeek Harness's Plugin Manager |
 | `src/client/hub-conversation.ts` | Follows a retired Hub to its published successor inside the mounted project's native Web conversation |
+| `src/client/conversation.tsx` | Registers native conversation and Workspace row contributions and the right-sidebar tabs; shares one project read across them |
+| `src/client/conversation-cards.tsx` | Renders the exact Handoff offer and controlled credential or quota actions without collecting secrets |
+| `src/client/conversation-dock.tsx` | Scoped Plan DAG and committed Doc Tree right-sidebar views |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route, inside the hub shell that puts the project rail around them |
 | `src/client/hub.tsx` | The installation reads the hub shell shares — GitHub onboarding, the project catalog and the runtime — read together, with the refusal wording the panel owns |
 | `src/client/onboarding.tsx` | The first-run guide: verify GitHub, save the backend, frontend and optional lightweight models, state the presets and the runtime window, then register the first project |
@@ -597,6 +602,7 @@ The TypeScript build configuration uses tsdown's automatic loader. The `unrun` d
 | `tests/session-meter.spec.ts` | Context capacity and occupancy, deduplicated usage, missing ranges, fork exclusion, and replay or concurrent reads |
 | `tests/tools.spec.ts` | Role-scoped `orchestrator_read`, review and Actions evidence bound to a work item and checkout, main tools including mounted Hub maintenance, and internal Worker take-up without an outbound message |
 | `tests/handoff.spec.ts` | A confirmed handoff through the public Hub and planner tools: persistence across a restart, one planner task, the single question and resume, publication, and the refusals |
+| `tests/handoff-card.spec.ts` | Native action service: completed proposals, operator access, stale and foreign offers, preset revisions, duplicate actions and recovery of a lost card receipt |
 | `tests/topic-binding.spec.ts` | Mounted-project Feishu topic isolation, answer provenance, card and API confirmation races, fallback/expiry, effective listening and model admission after a quota approval |
 | `tests/plans.spec.ts` | Plan graph and evidence parity across Hub and scoped HTTP, invalid graph refusal, usage, scoped pauses, model admission and claim replay |
 | `tests/credential-smoke.spec.ts` | Credential smoke CLI against loopback HTTP: request scope, explicit verification and safe results; not a live account check |
@@ -617,6 +623,7 @@ The TypeScript build configuration uses tsdown's automatic loader. The `unrun` d
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
 | `tests/verify-linux.spec.ts` | `scripts/verify-linux.mjs` against temporary git repositories and external Linux/WSL boundaries: fixed-commit export, native tool preflight, failure exit with preserved logs and paths with spaces |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, verified Session navigation, validated project/Ticket deep links and route memory, the local controls, and the panel's imports, which have no cycle |
+| `tests/conversation-dock.spec.tsx` | Plan focus, role filters and directed dependencies; committed Doc Tree isolation and revision changes during navigation |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |
 | `tests/panel-onboarding.spec.tsx`, `tests/panel-hub.spec.tsx` | The first-run guide — a refused GitHub check as a result, the whole Executor block saved, a moved revision, the presets and the first project — and the project workspace: the rail, a switch that waits for the mount, per-role progress from plan stats, and the old-host fallback |

@@ -20,7 +20,7 @@ The Worker and Hub presets run with `danger-full-access` as the operator's OS us
 
 ## Prerequisites
 
-- Node.js 22.19+ or 24+, pnpm, git 2.32+, plus Python 3.8+ and tmux on POSIX hosts for `scripts/dsh-superagent`
+- Node.js 24.22.3+ (24.x) or 26.13.1+, pnpm, git 2.32+, plus Python 3.8+ and tmux on POSIX hosts for `scripts/dsh-superagent`
 - GitHub CLI (`gh`) 2.48 or later. Source CLI fields must point to `gh` or `lark-cli` wrappers; the host relies on their subcommands and output formats.
 - A repository on github.com; GitHub Enterprise Server is not supported. Keep a local clone of it and name that clone in the Execution settings: the Executor creates one worktree per Ticket there. Install `git-lfs` if that repository uses Git LFS.
 - Model providers configured for DeepSeek Harness. Before registering a project or dispatching work, set both development routes. See `012-project-runtime.md` for the model configuration contract.
@@ -28,7 +28,7 @@ The Worker and Hub presets run with `danger-full-access` as the operator's OS us
 
 ### Development checks
 
-Plugin CI (`.github/workflows/plugin-ci.yml`) runs on pushes to `main` and pull requests targeting `main`, uses Node.js 22.19.0 and pnpm 11.7.0, and has read-only repository access. Both jobs are required: native Windows (`windows`) runs `pnpm check` first, and Ubuntu (`check`) waits for it. Unless the workflow itself is cancelled, any Windows result other than `success` makes `check` fail explicitly before checkout, rather than letting GitHub treat a skipped required job as passing.
+Plugin CI (`.github/workflows/plugin-ci.yml`) runs on pushes to `main` and pull requests targeting `main`, uses Node.js 26.13.1 and pnpm 11.7.0, and has read-only repository access. Both jobs are required: native Windows (`windows`) runs `pnpm check` first, and Ubuntu (`check`) waits for it. Unless the workflow itself is cancelled, any Windows result other than `success` makes `check` fail explicitly before checkout, rather than letting GitHub treat a skipped required job as passing.
 
 `pnpm check` runs the import boundary gate (`check:imports`), typechecking, every applicable test, and the build, in that order. Native Windows runs the full Windows-applicable suite: `vitest.config.ts` excludes only `tests/service-script.spec.ts`, which exercises the POSIX service script and requires Python `fcntl`. Linux and WSL run the full suite including those tests. To run the check locally on your platform, use supported Node.js and pnpm 11.7.0 and run from the repository root:
 
@@ -128,14 +128,14 @@ Keep repository **Allow auto-merge** enabled and restrict the `owner-auto-merge`
 Run this block once, on a machine that has no `superagent` profile yet:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.2.1-rc.3
+npm install -g @deepseek-ai/dsh@0.2.3-alpha.3
 git clone <this repository> dsh-superagent && cd dsh-superagent
 pnpm -C plugin install --frozen-lockfile && pnpm -C plugin build
 dsh superagent --from-default-profile web --dump-config > /dev/null
 dsh plugin --profile superagent add "link:$PWD/plugin"
 ```
 
-The pinned version above is public; other versions must satisfy `engines.dsh` in `package.json`.
+The pinned version is public. `engines.dsh` requires a host with native conversation, right-sidebar, Workspace trailing and action-card support. Upgrade the host before linking this bundle; keep existing profile files.
 
 The fourth command creates `~/.dsh/profiles/superagent` from the DeepSeek Harness Web template. The fifth installs this bundle. Set `DSH_HOME` to relocate the default `~/.dsh` directory.
 
@@ -199,7 +199,7 @@ During a local Harness UI smoke check, if the UI reports `dsh web authentication
 
 ### Native runtime mode smoke check
 
-Use the already-built candidate from [Install](#install) and its DSH prerequisites (`0.2.1-rc.3` is the reference version; any other version must satisfy `engines.dsh`). This check needs no GitHub account, Feishu bot, model, or registered project. Use a fresh native Web profile backed by its own writable patch file, not the built-in `headless` profile or an existing installation. The API contract is in `022-panel-api.md#runtime-mode`.
+Use the already-built candidate and the DSH version from [Install](#install). This check needs no GitHub account, Feishu bot, model, or registered project. Use a fresh native Web profile backed by its own writable patch file, not the built-in `headless` profile or an existing installation. The API contract is in `022-panel-api.md#runtime-mode`.
 
 1. From the candidate checkout root, repeat only the profile creation and bundle link from [Install](#install), under a new temporary `DSH_HOME`. Use a dedicated terminal and stop if any setup command fails.
 
@@ -334,7 +334,7 @@ Setup must succeed before polling or work starts. Overview lists missing require
 
 The panel uses a local HTTP API that agents can also call. The service script reads `GET state`.
 
-Send requests to `http://127.0.0.1:<port>/orchestrator/api/` with `x-orchestrator-request: 1`. `Host` must be exactly `127.0.0.1:<port>` or `localhost:<port>`. If `Origin` is supplied, it must be exactly `http://<Host>`. A mismatch or missing required header receives `403 {error: "Same-origin management request required"}`. The server itself must bind to `127.0.0.1`. Use the SSH tunnel on a remote host.
+Send requests to `http://127.0.0.1:<port>/orchestrator/api/` with `x-orchestrator-request: 1`. `Host` must be exactly `127.0.0.1:<port>` or `localhost:<port>`. Browser requests require the native DSH Web session of the profile owner; an unauthenticated browser receives `401` and a session-only peer receives `403`. Local command-line requests do not need a browser session. The handler still checks the marker, host, and any supplied `Origin` (exactly `http://<Host>`), rejecting a mismatch with `403`. The server itself must bind to `127.0.0.1`. Use the SSH tunnel on a remote host.
 
 API saves have the panel's permissions, including execution settings the main Session cannot edit. Managed GitHub identity and project binding are not editable through settings saves. See `012-project-runtime.md` for the installation routes, project-scope contract, and error shapes. Confirmed-settings proposals and approvals use `POST /orchestrator/api/settings-confirmations`, `GET /orchestrator/api/settings-confirmations/:id` and `POST /orchestrator/api/settings-confirmations/:id/approve` in addition to the public API listed here; see `019-confirmed-settings.md`.
 
@@ -470,7 +470,7 @@ To run directly inside WSL, use a clone on the distribution's native Linux files
 
 1. Start the `superagent` profile with `scripts/dsh-superagent start` and open its panel.
 2. Confirm setup before creating a handoff: the GitHub Source is ready, the configured agent account can read and push the repository, and the model provider and model are available without a setup or health error.
-3. In the Hub, confirm a new handoff with the required direct approval, then wait for its specification to be published.
+3. In the Hub, confirm a new handoff using the native card or the exact direct approval message, then wait for its specification to be published.
 4. Observe `splitter-<handoff-id>` receive its scoped task. Confirm that it can read only the handoff/spec resources and is the Session that invokes `orchestrator_plan_register`.
 5. Before registration, invoke/read `plan/<handoff-id>` from the Hub and verify that it reports the documented pre-registration status, not a registered DAG. Verify there is no Worker Session, Ticket, Assignment or worktree for this handoff.
 6. Restart the `superagent` profile while the splitter task is received but before registration succeeds. Verify that the persisted splitting intent produces exactly one continuation delivery, not a duplicate task or a loop.

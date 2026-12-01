@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFileSync } from 'node:child_process'
 import { Context } from '@deepseek-ai/cordis'
-import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
+import { modelSelectionProjectionDefinition, type Agent, type ModelSelection } from '@deepseek-ai/dsh-agent'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -249,9 +249,9 @@ export async function startRuntime(seed?: (store: Store) => void, options: { wit
       tools.set(sessionId, sessionTools)
       const register = (tool: RegisteredTool) => { sessionTools.set(tool.name, tool); return () => sessionTools.delete(tool.name) }
       agentCtx.reflect.provide('tools', { register, get: () => undefined, restrict: vi.fn(() => () => {}), guard: vi.fn(() => () => {}),
-        presentAs: () => () => {} })
+        setRoot: () => () => {} })
       agentCtx.reflect.provide('skills', skillRegistry(sessionId))
-      if (/^(worker|inspection|lookup)-/.test(sessionId)) await agentCtx.plugin(SystemPrompt)
+      if (/^(worker|inspection|lookup)-/.test(sessionId)) new SystemPrompt(agentCtx, {})
       else agentCtx.reflect.provide('systemPrompt', { section: () => () => {} })
       const inbox = { nextTurn: [] as UserMessage[], nextStep: [] as UserMessage[],
         // A pending message taken out, as DSH's inbox does by its id.
@@ -365,7 +365,6 @@ export async function startRuntime(seed?: (store: Store) => void, options: { wit
     }),
     selectModel: vi.fn(async () => {}), resolveAgent: vi.fn(resolveDefault), rename: vi.fn(async () => {}),
     prompt: vi.fn(() => { throw new Error('Plugin delivery must not use user RPC') }),
-    inspect: vi.fn(async () => ({ events: [] })),
   }
   // A real backend knows only created Sessions and keeps the fork cut beside the log; the meter must see the same answers.
   const createStored = async (header: SessionHeader) => {
@@ -386,9 +385,11 @@ export async function startRuntime(seed?: (store: Store) => void, options: { wit
   const persistence = { create: vi.fn(createStored), flush: vi.fn(async () => { hooks.flushSessionLog?.() }), stat: vi.fn(async (sessionId: string) => {
     const header = sessionHeaders.get(sessionId)
     return header ? { header, revision: 'fixture' } : undefined
-  }), open: vi.fn(async (sessionId: string) => {
+  }), open: vi.fn(async (sessionId: string, _access: string, { signal }: { signal?: AbortSignal } = {}) => {
+    signal?.throwIfAborted()
     const opening = hooks.openingLog?.(sessionId)
     if (opening) await opening
+    signal?.throwIfAborted()
     const id = sessionId as SessionId
     const events = sessionHistory.get(sessionId)
     if (!events) throw new SessionPersistenceNotFoundError(id)
@@ -396,7 +397,10 @@ export async function startRuntime(seed?: (store: Store) => void, options: { wit
     return {
       id, access: 'read' as const, inheritedEventCount: inherited,
       header: sessionHeaders.get(sessionId) ?? { id, version: 4, createdAt: 0, isSeeded: inherited > 0 },
-      read: async (offset = 0, count = 512) => ({ eventState: 'detached' as const, events: events.slice(offset, offset + count) }),
+      read: async (offset = 0, count?: number, options?: { signal?: AbortSignal }) => {
+        options?.signal?.throwIfAborted()
+        return { eventState: 'detached' as const, events: events.slice(offset, count === undefined ? undefined : offset + count) }
+      },
       close: async () => {},
       [Symbol.asyncDispose]: async () => {},
     }
@@ -587,11 +591,12 @@ export async function startRuntime(seed?: (store: Store) => void, options: { wit
   function modelRequest(sessionId: string, contextWindow: number, providerCall: (request: GenerateOptions) => AsyncIterable<StreamChunk>, signal?: AbortSignal) {
     const agent = agents.get(sessionId)
     const stream = async () => {
-      let model = { provider: 'fixture', model: 'fixture-model' }
+      let model: ModelSelection = { provider: 'fixture', model: 'fixture-model' }
       const native = agent as unknown as Agent | undefined
       if (native && /^(worker|inspection|lookup)-/.test(sessionId)) {
-        await native.ctx.systemPrompt.assemble()
-        model = await agentEvents(native.ctx, native).waterfall('agent/request', { turn: 1, step: 1, signal: signal ?? new AbortController().signal }, async () => model)
+        const projection = modelSelectionProjectionDefinition
+        const { pending, lastUsed } = native.session.snapshotEvents().reduce(projection.apply, { pending: null, lastUsed: null })
+        model = pending ?? lastUsed ?? model
       }
       modelContexts.set(sessionId, { ...model, contextWindow })
       const messages = native && sessionId.startsWith('lookup-')

@@ -2,7 +2,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { RoleModel } from '../policy.ts'
 
 /** Resolve a configured route through the live provider; catalog membership is not a restriction. */
@@ -14,7 +13,7 @@ export async function resolveRoleModel(ctx: Context, model: RoleModel): Promise<
 
 const initialSelections = new WeakMap<Agent, Promise<void>>()
 
-/** Seed a Session's initial model, or reapply a native selection recorded before its first request. */
+/** Seed the initial Session choice consumed by the host before step preparation. */
 export async function initializeRoleModel(ctx: Context, agent: Agent, model: RoleModel | null | (() => RoleModel | null),
   authorize?: () => void): Promise<void> {
   authorize?.()
@@ -22,8 +21,7 @@ export async function initializeRoleModel(ctx: Context, agent: Agent, model: Rol
   if (session.requestHeader()) return
   const initialized = initialSelections.get(agent)
   if (initialized) return initialized
-  let selected = session.snapshotEvents().findLast(event => event.type === 'model/selection')
-  if (!selected) {
+  if (!session.snapshotEvents().findLast(event => event.type === 'model/selection')) {
     const configured = typeof model === 'function' ? model() : model
     if (!configured) return
     const resolved = await resolveRoleModel(ctx, configured)
@@ -31,34 +29,10 @@ export async function initializeRoleModel(ctx: Context, agent: Agent, model: Rol
     if (session.requestHeader()) return
     const concurrent = initialSelections.get(agent)
     if (concurrent) return concurrent
-    // Native selectModel also changes DSH's global default. Only write the Session-local event.
-    selected = session.snapshotEvents().findLast(event => event.type === 'model/selection') ?? session.append('model/selection', resolved)
+    // The native model projection consumes this Session-local event, without updating the host default.
+    if (!session.snapshotEvents().findLast(event => event.type === 'model/selection')) session.append('model/selection', resolved)
   }
-  const { provider, model: name, reasoningEffort } = selected.data
-  const initial: ModelSelection = { provider, model: name,
-    ...(reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(reasoningEffort) }) }
-  const start = SessionLogOffset(selected.seq + 1)
-  let assembled: ModelSelection | undefined
-  const dispose = agent.ctx.effect(() => {
-    const disposers = [
-      agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
-        const selection = session.requestHeader() || session.snapshotEvents(start).some(event => event.type === 'model/selection')
-          ? undefined : initial
-        const result = await next()
-        assembled = selection
-        return selection ? { ...result, variables: { ...result.variables, provider: selection.provider, model: selection.model } } : result
-      }, { prepend: true }),
-      agent.ctx.on('agent/request', async (_payload, next) => {
-        const result = await next()
-        if (!assembled) return result
-        const { reasoningEffort: _inherited, ...rest } = result
-        return { ...rest, ...assembled }
-      }, { prepend: true }),
-    ]
-    return () => disposers.forEach(dispose => dispose())
-  })
-  const ready = ctx.sessionPersistence.flush().catch(async (error: unknown) => {
-    await dispose()
+  const ready = ctx.sessionPersistence.flush().catch((error: unknown) => {
     initialSelections.delete(agent)
     throw error
   })

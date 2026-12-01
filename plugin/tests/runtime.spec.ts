@@ -2,14 +2,16 @@ import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:c
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { SettingsConflictError, type SettingsDescriptor, type SettingsForms } from '@deepseek-ai/dsh-settings'
-import { ToolRuntime, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { ToolsService, type ToolDefinition, type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { delimiter, join } from 'node:path'
 import { setImmediate as waitForImmediate } from 'node:timers/promises'
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi, type Mock } from 'vitest'
+import { ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { Runtime } from '../src/app/runtime.ts'
 import { restoreReviewBindings } from '../src/app/meter-recovery.ts'
 import { ProjectMeter } from '../src/app/project-meter.ts'
@@ -48,9 +50,9 @@ const viewsOf = (value: Runtime) => ({ store: value.store, sources: value.source
 const overviewOf = (value: Runtime) => overview(viewsOf(value), value.health, policyVersion(value.store.settings()), executorLoad(value.store, value.executor.activeCount()), value.setupProblem ?? value.feishuProblem)
 let directory: string
 let repository: GitRepository
-let controller: { create: ReturnType<typeof vi.fn>; selectModel: ReturnType<typeof vi.fn>; resolveAgent: ReturnType<typeof vi.fn>; rename: ReturnType<typeof vi.fn>; prompt: ReturnType<typeof vi.fn>; inspect: ReturnType<typeof vi.fn> }
+let controller: { create: Mock; selectModel: Mock; resolveAgent: Mock; rename: Mock; prompt: Mock }
+let storedHeader: Mock<(id: string) => Promise<{ parentSession?: string }>>
 type RegisteredTool = { name: string; description: string; parameters: Record<string, unknown>; output: { render: (args: unknown, result: unknown) => unknown }; execute: (args: unknown, execution: { signal: AbortSignal; agent?: unknown }) => Promise<unknown> }
-type ContainerResult = { isError: boolean; content: { type: string; text?: string }[]; value?: unknown; error?: { message: string } }
 type Section = { name: string; text: (context: { signal?: AbortSignal }) => string; interpolate?: boolean }
 let sections: Map<string, Section>
 let inheritedGitConfigGlobal: string | undefined
@@ -63,7 +65,7 @@ async function api(method: string, path: string, body?: unknown, projectId?: str
   await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
   return { status, body: JSON.parse(text) }
 }
-let agents: Map<string, { id: string; status: string; ctx: { tools: { register(definition: ToolDefinition): () => void; get(name: string, scope?: object): unknown; execute(input: object): Promise<ContainerResult> } }; inbox: { nextTurn: UserMessage[]; nextStep: UserMessage[] }; cancel: ReturnType<typeof vi.fn>; inject: ReturnType<typeof vi.fn> }>
+let agents: Map<string, { id: string; status: string; ctx: Context; inbox: { nextTurn: UserMessage[]; nextStep: UserMessage[] }; cancel: ReturnType<typeof vi.fn>; inject: ReturnType<typeof vi.fn> }>
 /** The tool definition a Session resolves by name, from the real Harness registry: its own or one inherited from its preset. */
 const registered = (sessionId: string, name: string): RegisteredTool | undefined => {
   const agent = agents.get(sessionId)
@@ -112,14 +114,17 @@ const presetTool = (name: string): ToolDefinition => ({
     return { called: name }
   },
 })
-/** Dispatch one call through the real registry, which resolves visibility and guards at call time and runs the tool body. */
-const dispatch = async (sessionId: string, name: string, args: unknown = {}): Promise<ContainerResult> => {
-  const agent = agents.get(sessionId) as unknown as { ctx: { tools: { execute(input: object): Promise<ContainerResult> } } }
-  const result = await agent.ctx.tools.execute({ callId: `call-${++calls}`, name, arguments: args, agent, signal: new AbortController().signal })
-  await runtime.idle()
-  return result
+function executeTool(sessionId: string, name: string, args: unknown, signal: AbortSignal) {
+  const agent = agents.get(sessionId)! as unknown as Agent
+  return agent.ctx.tools.execute({ calls: [{ type: 'tool-call', id: ToolCallId(`call-${++calls}`), name, arguments: JSON.stringify(args) }], agent, signal })
 }
-const resultText = (result: ContainerResult): string => result.content.map(block => block.type === 'text' ? block.text ?? '' : '').join('\n')
+/** Dispatch one call through the real registry, which resolves visibility and guards at call time and runs the tool body. */
+const dispatch = async (sessionId: string, name: string, args: unknown = {}): Promise<ToolExecutionResult> => {
+  const { results } = await executeTool(sessionId, name, args, new AbortController().signal)
+  await runtime.idle()
+  return results[0]!.result
+}
+const resultText = (result: ToolExecutionResult): string => result.content.map(block => block.type === 'text' ? block.text : '').join('\n')
 function subscribe(ticketId: string, ref: { source: string; id: string }): void {
   const key = threadKey(ref)
   const thread = runtime.store.threads.get(key) ?? { key, ref, createdAt: '', subscriptions: [], correlated: [], pending: [], meta: {} }
@@ -300,14 +305,21 @@ beforeEach(async () => {
     }),
     selectModel: vi.fn(async () => {}), resolveAgent: vi.fn(async id => agents.has(id) ? { agent: agents.get(id) } : { error: { code: 'session/not-found' } }), rename: vi.fn(async () => {}),
     prompt: vi.fn(() => { throw new Error('Plugin delivery must not use user RPC') }),
-    inspect: vi.fn(async () => ({ events: [] })),
   }
   jobs = jobRegistry()
-  services = { agents, llm: { resolveCallConfig: vi.fn(async value => value) }, sessionController: controller, sessionPersistence: { flush: vi.fn(async () => {}), open: vi.fn(async () => ({ read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} })) }, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, skills: { register: () => () => {} }, subprocess, webServer: { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }, jobs: jobs.service }
+  storedHeader = vi.fn(async (_id: string) => ({}))
+  const sessionPersistence = { flush: vi.fn(async () => {}), open: async (id: string, _mode: 'read', { signal }: { signal?: AbortSignal } = {}) => {
+    signal?.throwIfAborted()
+    const header = await storedHeader(id)
+    signal?.throwIfAborted()
+    return { header, inheritedEventCount: 0, read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} }
+  } }
+  services = { agents, llm: { resolveCallConfig: vi.fn(async value => value) }, sessionController: controller, sessionPersistence, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, skills: { register: () => () => {} }, subprocess, webServer: { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }, jobs: jobs.service }
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
   const systemPrompt = { tools: () => () => {}, section: () => () => {}, getSectionOrder: () => 0 }
   ctx.reflect.provide('systemPrompt', systemPrompt)
-  const toolRuntime = new ToolRuntime(ctx)
+  const toolRuntime = new ToolsService(ctx)
+  toolRuntime.setRoot(new NativeToolRegistry())
   services.systemPrompt = systemPrompt
   services.tools = toolRuntime
   for (const id of [ROUTER_PRESET, WORKER_PRESET, 'standard']) {
@@ -2217,7 +2229,7 @@ it('recovers only detached reviewer receipts with verified direct business paren
   const ctx = new Context()
   ctx.reflect.provide('sessionPersistence', { stat, open })
   ctx.reflect.provide('sessionController', controller)
-  controller.create.mockClear(); controller.resolveAgent.mockClear(); controller.inspect.mockClear()
+  controller.create.mockClear(); controller.resolveAgent.mockClear()
   const binding = (id: string) => store.get(KV.projectMeter.binding(id))
   const priorChild = binding('already-bound')
   const signal = new AbortController().signal
@@ -2248,7 +2260,6 @@ it('recovers only detached reviewer receipts with verified direct business paren
   expect(open).not.toHaveBeenCalled()
   expect(controller.create).not.toHaveBeenCalled()
   expect(controller.resolveAgent).not.toHaveBeenCalled()
-  expect(controller.inspect).not.toHaveBeenCalled()
 })
 
 it('withholds a reloaded worker child\'s work tools while its stored ancestry is being inspected', async () => {
@@ -2256,10 +2267,10 @@ it('withholds a reloaded worker child\'s work tools while its stored ancestry is
   const inspectionStarted = Promise.withResolvers<void>()
   const finishInspection = Promise.withResolvers<void>()
   let delayInspection = false
-  controller.inspect.mockImplementation(async (id: string) => {
-    if (id !== 'stored-parent') return { events: [] }
+  storedHeader.mockImplementation(async id => {
+    if (id !== 'stored-parent') return {}
     if (delayInspection) { inspectionStarted.resolve(); await finishInspection.promise }
-    return { meta: { parentSession: sessionId }, events: [] }
+    return { parentSession: sessionId }
   })
   await (controller.create as (options: { sessionId: string }) => Promise<void>)({ sessionId: 'rehydrated-child' })
   const child = agents.get('rehydrated-child')! as unknown as { session: { header: { parentSession?: string } } }
@@ -2295,10 +2306,10 @@ it('keeps a reloaded child fail-closed after ancestry inspection fails while lea
   const { sessionId } = await acceptedTicket()
   let failInspection = false
   const inspectionFailed = Promise.withResolvers<void>()
-  controller.inspect.mockImplementation(async (id: string) => {
-    if (id !== 'stored-ancestor') return { events: [] }
+  storedHeader.mockImplementation(async id => {
+    if (id !== 'stored-ancestor') return {}
     if (failInspection) { inspectionFailed.resolve(); throw new Error('session storage unavailable') }
-    return { meta: { parentSession: sessionId }, events: [] }
+    return { parentSession: sessionId }
   })
   const mountedRuntime = runtime as unknown as { ctx: Context }
   const create = controller.create as (options: { sessionId: string }) => Promise<void>
@@ -2329,9 +2340,7 @@ it('keeps a reloaded child fail-closed after ancestry inspection fails while lea
 
 it('finds the owning worker through a reloaded child whose intermediate parent is no longer loaded', async () => {
   const { ticket, sessionId } = await acceptedTicket()
-  controller.inspect.mockImplementation(async (id: string) => id === 'lost-parent'
-    ? { meta: { parentSession: sessionId }, events: [] }
-    : { events: [] })
+  storedHeader.mockImplementation(async id => id === 'lost-parent' ? { parentSession: sessionId } : {})
   await (controller.create as (options: { sessionId: string }) => Promise<void>)({ sessionId: 'reloaded-child' })
   const child = agents.get('reloaded-child')! as unknown as { session: { header: { parentSession?: string } } }
   child.session.header = { parentSession: 'lost-parent' }
@@ -2346,9 +2355,7 @@ it('finds the owning worker through a reloaded child whose intermediate parent i
 it('cancels an in-flight recovered grandchild after ticket close when its stored parent is unloaded', async () => {
   const { ticket, sessionId } = await acceptedTicket()
   const grandchild = 'reloaded-grandchild', missingParent = 'stored-middle'
-  controller.inspect.mockImplementation(async (id: string) => id === missingParent
-    ? { meta: { parentSession: sessionId }, events: [] }
-    : { events: [] })
+  storedHeader.mockImplementation(async id => id === missingParent ? { parentSession: sessionId } : {})
   await (controller.create as (options: { sessionId: string }) => Promise<void>)({ sessionId: grandchild })
   const child = agents.get(grandchild)! as unknown as { session: { header: { parentSession?: string } } }
   child.session.header = { parentSession: missingParent }
@@ -2383,7 +2390,7 @@ it('cancels an in-flight recovered grandchild after ticket close when its stored
       return { written: !execution.signal.aborted }
     },
   })
-  const inFlight = agent.ctx.tools.execute({ callId: 'recovered-inflight-edit', name: 'edit', arguments: {}, agent, signal: turn.signal })
+  const inFlight = executeTool(grandchild, 'edit', {}, turn.signal)
   try {
     await Promise.race([started.promise, inFlight.then(() => { throw new Error('Recovered Session tool never started') })])
     runtime.engine.stopTicket(ticket.id)

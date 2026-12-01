@@ -12,6 +12,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SENSITIVE_ENV_PATTERN, type SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { ToolRuntime, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { GIT_LOCATION, agentVariables, credentialHelper, runAsWorker, verifyDirectory, verifyEnvironment, withoutDirectory, workerBin, workerGitConfig, writeEnvironment }
   from '../src/infra/environment.ts'
 import { batchInvocation, CliError, Commands } from '../src/infra/commands.ts'
@@ -477,6 +478,7 @@ describe('worker shims', () => {
       const ctx = new Context()
       ctx.reflect.provide('systemPrompt', { tools: () => () => {}, section: () => () => {}, getSectionOrder: () => 0 })
       const tools = new ToolRuntime(ctx)
+      tools.setRoot(new NativeToolRegistry())
       const shellCommand = z.object({ command: z.string() })
       const ShellResult = z.object({ exitCode: z.number().int(), stdout: z.string(), stderr: z.string() })
       const run = (command: string) => {
@@ -500,8 +502,9 @@ describe('worker shims', () => {
       } satisfies ToolDefinition)
       let call = 0
       const bash = async (command: string) => {
-        const result = await tools.execute({ callId: `call-${++call}` as ToolCallId, name: 'bash', arguments: { command },
-          signal: new AbortController().signal })
+        const { results } = await tools.execute({ calls: [{ type: 'tool-call', id: `call-${++call}` as ToolCallId,
+          name: 'bash', arguments: JSON.stringify({ command }) }], signal: new AbortController().signal })
+        const { result } = results[0]!
         if (result.isError) throw new Error(`bash failed: ${result.error.message}`)
         return ShellResult.parse(result.value)
       }

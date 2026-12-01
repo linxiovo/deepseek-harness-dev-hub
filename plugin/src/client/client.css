@@ -415,3 +415,23 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
   .dt-hub-projects { flex-direction: row; overflow-x: auto; }
   .dt-hub-project { min-width: 180px; }
 }
+
+.dt-chat-status { display: flex; min-width: 0; align-items: center; gap: 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.dt-chat-status strong { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; }
+.dt-chat-hover { display: grid; justify-items: start; gap: 4px; padding-block: 6px; font-size: 12px; }
+.dt-chat-dot { display: inline-flex; align-items: center; }
+[data-row-key^="session:"]:has(.dt-chat-dot:not([data-trailing])) .dt-chat-dot[data-trailing] { display: none; }
+.dt-chat-card { display: grid; gap: 8px; overflow-wrap: anywhere; padding: 12px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 10px; }
+.dt-chat-card ul { margin: 0; padding-inline-start: 16px; }
+.dt-chat-card summary { cursor: pointer; }
+.dt-chat-attention { display: grid; gap: 8px; margin-block: 8px; }
+.dt-chat-dock { height: 100%; box-sizing: border-box; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding: 12px; }
+.dt-chat-graph { max-height: 60vh; overflow: auto; padding: 4px; }
+.dt-chat-graph-edges { position: absolute; inset: 0; color: var(--dsw-alias-label-caption); pointer-events: none; }
+.dt-chat-graph-node { position: absolute; box-sizing: border-box; display: grid; align-content: center; gap: 4px; overflow: hidden; padding: 6px 9px; text-align: left; border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); cursor: pointer; }
+.dt-chat-graph-node strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-chat-graph-node:is(:hover,[aria-pressed='true']) { border-color: var(--dsw-alias-brand-primary); }
+@media (max-width: 680px) {
+  .dt-chat-status { gap: 4px; flex-wrap: wrap; }
+  .dt-chat-status strong { max-width: 14ch; }
+}

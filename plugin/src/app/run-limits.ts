@@ -171,21 +171,22 @@ export class RunLimits {
   }
 
   /** New dispatch checks complete and transient balance before claiming the node or holding a slot. */
-  forDispatch(ticketId: string, plan: NonNullable<Ticket['plan']>): { limits: DispatchLimits; block?: DispatchBlock } {
+  forDispatch(ticketId: string, plan: NonNullable<Ticket['plan']>): { limits: DispatchLimits; overridden?: boolean; block?: DispatchBlock } {
     const { store } = this.host
     const config = effectiveRunLimits(store.settings().executor)
     const { maxWorkers, projectTokens, stagnation } = config.effective
-    const ticketTokens = this.ticketLimit(config, plan)
-    const limits = { maxWorkers, projectTokens, ticketTokens, stagnation }
-    if (projectTokens === null && ticketTokens === null) return { limits }
+    const override = this.ticketOverride(config.effective, plan)
+    const ticketTokens = override ? override.tokens : config.effective.ticketTokens
+    const result = { limits: { maxWorkers, projectTokens, ticketTokens, stagnation }, overridden: override !== undefined }
+    if (projectTokens === null && ticketTokens === null) return result
     const pending = this.pending()
     const project = this.budget(projectTokens, store.get(KV.runLimits.project), pending)
     const ticket = this.ticketBudget(this.pool(ticketId, plan), ticketTokens, pending)
-    if (project.state === 'exhausted' || project.state === 'usage-missing') return { limits, block: { scope: 'project', state: project.state } }
-    if (ticket.state === 'exhausted' || ticket.state === 'usage-missing') return { limits, block: { scope: 'ticket', state: ticket.state } }
-    if (project.state === 'reserved') return { limits, block: { scope: 'project', state: 'reserved' } }
-    if (ticket.state === 'reserved') return { limits, block: { scope: 'ticket', state: 'reserved' } }
-    return { limits }
+    if (project.state === 'exhausted' || project.state === 'usage-missing') return { ...result, block: { scope: 'project', state: project.state } }
+    if (ticket.state === 'exhausted' || ticket.state === 'usage-missing') return { ...result, block: { scope: 'ticket', state: ticket.state } }
+    if (project.state === 'reserved') return { ...result, block: { scope: 'project', state: 'reserved' } }
+    if (ticket.state === 'reserved') return { ...result, block: { scope: 'ticket', state: 'reserved' } }
+    return result
   }
 
   blocked(ticketId: string): boolean {
@@ -308,9 +309,14 @@ export class RunLimits {
   }
 
   private ticketLimit({ effective }: EffectiveRunLimits, plan: Ticket['plan']): number | null {
-    const origin = plan && this.origin(plan)
-    const override = plan && effective.ticketOverrides.find(entry => entry.planId === plan.planId && entry.nodeId === origin)
+    const override = this.ticketOverride(effective, plan)
     return override ? override.tokens : effective.ticketTokens
+  }
+
+  private ticketOverride(effective: EffectiveRunLimits['effective'], plan: Ticket['plan']) {
+    if (!plan) return undefined
+    const origin = this.origin(plan)
+    return effective.ticketOverrides.find(entry => entry.planId === plan.planId && entry.nodeId === origin)
   }
 
   private budget(limitTokens: number | null, recorded: BudgetLedger | undefined, inFlight: PendingUsage[]): BudgetView {

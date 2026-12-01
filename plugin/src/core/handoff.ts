@@ -13,7 +13,7 @@ export interface HandoffInput {
   constraints: string[]
   acceptanceScope: string[]
   authorization: { scope: string; release: 'not-authorized' } | { scope: string; release: 'authorized'; releaseTarget?: ReleaseTarget }
-  confirmedBy: { sessionId: string; messageId: string; text: string }
+  confirmedBy: { sessionId: string; messageId: string; text: string; source?: 'action-card' }
 }
 export interface HandoffQuestion {
   id: string

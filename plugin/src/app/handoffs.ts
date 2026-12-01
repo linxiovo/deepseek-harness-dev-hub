@@ -21,6 +21,9 @@ function matchesBinding(approved: HandoffInput['project'], recorded: ProjectRef)
   }
 }
 
+/** The proposed handoff cannot replace the current binding or an existing approval. */
+export class HandoffConflict extends Error {}
+
 /** Durable lifecycle for confirmed product briefs and their immutable published specifications. */
 export class Handoffs {
   constructor(private readonly store: Store, private readonly effects: Effects, private readonly binding?: ProjectRef,
@@ -48,14 +51,14 @@ export class Handoffs {
         if (!prior) throw new Error(`Confirmation receipt references unavailable handoff ${receipt.handoffId}`)
         const exact = repository === prior.project.repository && workspace === prior.project.workspace
         if (idFor(prior.project) !== prior.id || (!exact && !matchesBinding(input.project, prior.project))) {
-          throw new Error('This user message already confirmed a different product brief')
+          throw new HandoffConflict('This approval already confirmed a different product brief')
         }
         return { handoff: prior, reused: true }
       }
       this.assertNewWork?.()
       let project: ProjectRef
       if (this.binding) {
-        if (!matchesBinding(input.project, this.binding)) throw new Error('Approved repository or workspace does not match the bound project')
+        if (!matchesBinding(input.project, this.binding)) throw new HandoffConflict('Approved repository or workspace does not match the bound project')
         const { id, repository, workspace } = this.binding
         project = { id, repository, workspace }
       } else {
@@ -70,9 +73,9 @@ export class Handoffs {
       }
       const currentId = this.store.get(KV.handoffs.current(projectId))
       const current = currentId ? this.store.get(KV.handoffs.record(currentId)) : undefined
-      if (current && current.status !== 'specified') throw new Error(`Project already has active handoff ${current.id}`)
+      if (current && current.status !== 'specified') throw new HandoffConflict(`Project already has active handoff ${current.id}`)
       const handoff: Handoff = { id: handoffId, project, goal: brief.goal, constraints: brief.constraints,
-        acceptanceScope: brief.acceptanceScope, authorization: brief.authorization, confirmedBy: { sessionId, messageId, text }, status: 'confirmed' }
+        acceptanceScope: brief.acceptanceScope, authorization: brief.authorization, confirmedBy: { ...input.confirmedBy }, status: 'confirmed' }
       this.store.set(receiptKey, { handoffId })
       this.store.set(KV.handoffs.project(projectId), project)
       this.store.set(KV.handoffs.record(handoffId), handoff)

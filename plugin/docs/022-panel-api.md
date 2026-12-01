@@ -31,6 +31,12 @@ Use `GET onboarding` when opening the panel. Call `POST onboarding/github/verify
 
 [Installation API](012-project-runtime.md#installation-api) defines all installation view fields, identity and binding validation, registration reuse, and failure codes. A successful register or select is not evidence that a project is already mounted.
 
+## Native project conversation
+
+`GET project/conversation` takes no query or body and requires the explicit mounted project header. It returns `projectId`, `repository`, the `hubSessionId`, nullable `planId`, `running`, `awaitingHuman`, and `stage` (`alignment`, `planning`, `clarification`, `splitting`, `execution`, `waiting`, `paused`, `listening` or `starting`). The counts come from the shared attention summary. A local hold does not stop an in-progress Plan.
+
+`workers` supplies the bound Worker `sessionId`, `ticketId`, title, display state and, when present, Plan/node IDs. `credentials` contains existing credential actions, never secret values. `quotas` contains the affected title, any Plan/node IDs, scope, reason (`exhausted`, `usage-missing` or `reserved`), effective limit and whether the affected ticket limit is overridden. `preset` contains the effective configuration and the executor block `revision`. Use the existing credential and settings-confirmation routes for controlled actions. Handoff confirmation itself is a native action-card operation, not an HTTP write.
+
 ## Plan graph
 
 These three GETs require the explicit ID of a mounted managed project. Plan IDs are the registered Handoff IDs; node IDs are stable within the Plan. No route here takes a body.

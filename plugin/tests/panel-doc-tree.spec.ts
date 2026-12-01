@@ -17,7 +17,7 @@ async function listen(host: Host) {
     return () => { if (route === registered) route = undefined }
   })
   const server = createServer(async (req, res) => {
-    if (!route || !req.url?.startsWith(`${route.path}/`)) { res.writeHead(404).end(); return }
+    if (!route || !('handler' in route) || !req.url?.startsWith(`${route.path}/`)) { res.writeHead(404).end(); return }
     try { await route.handler(req, res) }
     catch (error) { res.destroy(error instanceof Error ? error : undefined) }
   })

@@ -21,6 +21,7 @@ import type { SettingsProposal, SettingsConfirmationView } from '../confirmed-se
 import type { Plan, PlanRole } from '../core/plan.ts'
 import type { DocTreeDocument } from '../executor/doc-tree.ts'
 import type { TicketDeliveryEvidence } from './resources.ts'
+import type { ProjectConversationView } from './views/conversation.ts'
 import type { PlanGraphView, PlanNodeDetailView } from './views/plans.ts'
 import type { RuntimeModeSave, RuntimeModeView } from './runtime-mode.ts'
 import type { SettingsSaveResult } from './settings.ts'
@@ -48,6 +49,7 @@ export interface Api {
   /** Read-only successor for a completed retired Hub root of the mounted project. */
   'GET hub/conversation': { query: { sessionId: string };
     response: { target: null | { projectId: string; sessionId: string } } }
+  'GET project/conversation': { response: ProjectConversationView }
   'GET topic-binding': { response: TopicBindingView }
   'POST topic-binding': { body: { triggerId: string; allowedActors: string[] }; response: NonNullable<TopicBindingView> }
   'POST topic-binding/unbind': { response: null }

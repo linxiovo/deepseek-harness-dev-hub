@@ -2,9 +2,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
-import { releaseNamePattern, releaseScopePattern, sameReleaseTarget, type ReleaseTarget } from '../../core/handoff.ts'
+import { sameReleaseTarget } from '../../core/handoff.ts'
 import { UserError, followupOwners, reasonText, type Decision, type DecisionKind, type Engine, type EngineForMainSession, type EngineForPeople }
   from '../../core/index.ts'
+import { HandoffBriefSchema, isDirectHandoffAuthorization } from '../../handoff-brief.ts'
 import { IM_WORDS, NOTE_WORDS, wordCount } from '../../infra/text.ts'
 import { AssessmentSchema, EvalReadSchema, WorktreeNameSchema, type MasterAssessor } from '../assessment.ts'
 import type { Handoffs } from '../handoffs.ts'
@@ -34,31 +35,13 @@ import { SpecInputSchema } from './planner.ts'
 const RoutingNoteSchema = z.string().trim()
   .refine(text => wordCount(text) <= NOTE_WORDS, `Routing note must not exceed ${NOTE_WORDS} words (Chinese uses word segmentation). Shorten it; do not split it across deliveries.`)
   .describe(`Optional routing background or explicit human constraint, at most ${NOTE_WORDS} words. Never add implementation instructions or replace the original source.`)
-const HandoffAuthorizationSchema = z.object({
-  scope: z.string().trim().min(1), release: z.enum(['authorized', 'not-authorized']),
-  releaseTarget: z.object({ environment: z.string(), target: z.string(), scope: z.string() }).strict().optional(),
-}).strict()
-type DirectHandoffAuthorization = { scope: string; release: 'not-authorized' }
-  | { scope: string; release: 'authorized'; releaseTarget: ReleaseTarget }
-const isDirectHandoffAuthorization = (authorization: z.infer<typeof HandoffAuthorizationSchema>): authorization is DirectHandoffAuthorization => {
-  if (authorization.release === 'not-authorized') return authorization.releaseTarget === undefined
-  const target = authorization.releaseTarget
-  return !!target && releaseNamePattern.test(target.environment) && releaseNamePattern.test(target.target)
-    && releaseScopePattern.test(target.scope)
-}
-/** A handoff is a single product intent the user confirmed, not a bundle of unrelated goals. */
-const HandoffConfirmationSchema = z.object({
-  project: z.object({ repository: z.string().trim().min(1), workspace: z.string().trim().min(1) }).strict(),
-  goal: z.string().trim().min(1),
-  constraints: z.array(z.string().trim().min(1)),
-  acceptanceScope: z.array(z.string().trim().min(1)).min(1),
-  authorization: HandoffAuthorizationSchema,
+const HandoffConfirmationSchema = HandoffBriefSchema.extend({
   confirmation: z.string().min(1).refine(text => !!text.trim(), 'Confirmation cannot be blank')
     .describe('Verbatim latest direct Hub user confirmation; never relay.'),
-}).strict()
+})
 const ApprovalSchema = z.object({
   confirmed: z.literal(true),
-  brief: HandoffConfirmationSchema.omit({ confirmation: true }),
+  brief: HandoffBriefSchema,
 }).strict()
 const PlanMessageSchema = z.object({
   planId: z.string().trim().min(1),

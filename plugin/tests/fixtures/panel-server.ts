@@ -427,6 +427,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   } },
   'POST hub/rotate': { answer: installationUnavailable },
   'GET hub/conversation': { query: ['sessionId'], answer: installationUnavailable },
+  'GET project/conversation': { answer: installationUnavailable },
   'GET topic-binding': { answer: installationUnavailable },
   'POST topic-binding': { body: true, answer: installationUnavailable },
   'POST topic-binding/unbind': { answer: installationUnavailable },
@@ -655,8 +656,7 @@ type Ops = Parameters<ConfigForm<Record<string, unknown>>['mutate']>[0]
 export function fakeForm(writable = true, accept = true) {
   const listeners = new Set<() => void>()
   let snapshot: ConfigFormSnapshot<Record<string, unknown>> = { status: 'ready', value: { ...MACHINE }, base: undefined, user: undefined,
-    revision: 1, writable,
-    mode: 'host' }
+    revision: 1, writable }
   const notify = () => { for (const listener of listeners) listener() }
   const mutations: { ops: Ops; revision: number | undefined }[] = []
   const form: ConfigForm<Record<string, unknown>> = {

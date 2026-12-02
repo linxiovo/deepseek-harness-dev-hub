@@ -48,14 +48,16 @@ async function readProgress(call: Call): Promise<Progress> {
 
 /** The Overview's progress block: a plan still `in-progress` with people to answer is shown as running work, never as stopped. */
 export function ProgressOverview() {
-  const { t, call } = usePanel()
+  const { t, call, navigate } = usePanel()
   const { data, error, reload } = usePoll(() => readProgress(call), [call], 30_000)
   const stat = (label: string, value: string | number) => <span className="dt-stat">
     <span className="dt-stat-label">{label}</span><span className="dt-stat-value">{value}</span>
   </span>
   const delivered = (role: { delivered: number; total: number }) => `${role.delivered} / ${role.total}`
-  return <Section title={t('progressTitle')} action={<Button variant="ghost" size="sm"
-    icon={<Icon name="refresh" size={14} />} onClick={() => { void reload() }}>{t('refreshLabel')}</Button>}>
+  return <Section title={t('progressTitle')} action={<span className="dt-actions">
+    <button type="button" className="dt-textlink dt-more-link" onClick={() => navigate({ page: 'plan' })}>{t('details')}</button>
+    <Button variant="ghost" size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => { void reload() }}>{t('refreshLabel')}</Button>
+  </span>}>
     <LoadState error={error} loading={!data} />
     {data && <div className="dt-stats">
       {stat(t('progressBackend'), delivered(data.backend))}

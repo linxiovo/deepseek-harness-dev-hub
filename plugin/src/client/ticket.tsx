@@ -1,13 +1,14 @@
 /** Ticket detail page: stage and actions, Mandate details, undelivered/delivered Inputs, subscribed Threads, and Assignments. */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ApiError, usePoll, type TicketPageView } from './api.ts'
-import type { PlanIntegrationView } from '../core/plan-integration.ts'
 import { Button, DisclosureRow, Dot, Icon, Tag, type IconName, type TagTone } from './controls.tsx'
+import { useHub } from './hub.tsx'
 import { decisionMark, reportDot, ticketMark } from './marks.ts'
+import { PlanDelivery } from './plan-delivery.tsx'
 import { usePanel, usePanelData } from './provider.tsx'
 import { settingsRoute } from './route.ts'
 import { Earlier, ThreadLine, automatedRuns } from './rows.tsx'
-import { actorName, errorText, localized, readableMarkers, reasonLabel, valueLabel, when } from './text.ts'
+import { actorName, localized, readableMarkers, reasonLabel, valueLabel, when } from './text.ts'
 import { ActionLink, ConfirmButton, ExternalLink, Hint, KeyValues, LabelValue, LoadState, MarkdownLite, PageHead, Section, SessionButton,
   StageMark, When } from './widgets.tsx'
 
@@ -106,117 +107,10 @@ function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: stri
   </Section>
 }
 
-function PlanDelivery({ planId }: { planId: string }) {
-  const { t, call, notify } = usePanel()
-  const { state } = usePanelData()
-  const selectedProject = state?.projectId
-  const currentProject = useRef(selectedProject)
-  currentProject.current = selectedProject
-  const mounted = useRef(true)
-  const [downloading, setDownloading] = useState(false)
-  const { data, error } = usePoll(() => call('GET plans/:id/delivery', { id: planId }), [call, planId])
-  useEffect(() => {
-    mounted.current = true
-    return () => { mounted.current = false }
-  }, [])
-  const download = async () => {
-    if (!selectedProject || downloading || !data || !('artifact' in data)) return
-    const projectAtStart = selectedProject
-    setDownloading(true)
-    try {
-      const blob = await call('GET plans/:id/artifact', { id: planId })
-      if (!mounted.current || currentProject.current !== projectAtStart) return
-      const href = URL.createObjectURL(blob)
-      const anchor = document.createElement('a')
-      anchor.href = href
-      anchor.download = data.artifact.fileName
-      anchor.style.display = 'none'
-      document.body.append(anchor)
-      try {
-        anchor.click()
-        window.setTimeout(() => URL.revokeObjectURL(href), 0)
-      } catch (failure) {
-        URL.revokeObjectURL(href)
-        throw failure
-      } finally { anchor.remove() }
-    } catch (failure) {
-      if (mounted.current && currentProject.current === projectAtStart) notify(errorText(failure))
-    } finally {
-      if (mounted.current && currentProject.current === projectAtStart) setDownloading(false)
-    }
-  }
-  const statusLabel = (status: PlanIntegrationView['status']) => t(`planDelivery.status.${status}`)
-  const statusTone: TagTone = data?.status === 'delivered' || data?.status === 'released' ? 'success'
-    : data?.status === 'blocked' || data?.status === 'release-blocked' || data?.status === 'release-failed'
-      || data?.status === 'released-unverified' || data?.status === 'released-artifact-unavailable' ? 'danger'
-      : data?.status === 'verifying' || data?.status === 'releasing' ? 'info' : 'neutral'
-  const version = data && 'version' in data ? data.version : undefined
-  const run = data && 'run' in data ? data.run : undefined
-  const artifact = data && 'artifact' in data ? data.artifact : undefined
-  return <Section title={t('planDelivery.title')} icon="review">
-    {error && <LoadState error={error} loading={false} />}
-    {!data && !error && <LoadState loading />}
-    {data && <>
-      <div className="dt-row-meta"><Tag tone={statusTone}>{statusLabel(data.status)}</Tag>
-        {'reason' in data && typeof data.reason === 'string' && <span>{t(`planDelivery.reason.${data.reason}`)}</span>}
-        {data.status === 'awaiting-tickets' && <span>{t('planDelivery.waitingFor', { nodes: data.waitingFor.join(', ') })}</span>}
-      </div>
-      {'release' in data && data.release && <KeyValues rows={[
-        [t('planDelivery.release'), <span>{data.release.environment} · {data.release.target} · {data.release.scope}</span>],
-        ...('releaseId' in data ? [[t('planDelivery.releaseId'), <span className="dt-mono">{data.releaseId}</span>] as [string, ReactNode]] : []),
-      ]} />}
-      {data.status === 'awaiting-release-credentials' && <div className="dt-row-meta dt-actions">
-        <span>{t('planDelivery.credentialId')}: <span className="dt-mono">{data.credential.id}</span></span>
-        <ExternalLink href={data.credential.providerUrl}>{t('planDelivery.credentialProvider')}</ExternalLink>
-      </div>}
-      {'deployment' in data && <KeyValues rows={[
-        [t('planDelivery.deployment'), <span className="dt-mono">{data.deployment.id} · {data.deployment.sha}</span>],
-        [t('planDelivery.sha256'), <span className="dt-mono">{data.deployment.sha256}</span>],
-        [t('planDelivery.environmentCheck'), t(`planDelivery.environmentCheck.${data.status === 'released-unverified' &&
-          data.verification.status === 'passed' ? 'unverified' : data.verification.status}`)],
-      ]} />}
-      {version && <KeyValues rows={[
-        [t('planDelivery.repository'), <span className="dt-mono">{version.repository}</span>],
-        [t('planDelivery.ref'), <span className="dt-mono">{version.ref}</span>],
-        [t('planDelivery.sha'), <span className="dt-mono">{version.sha}</span>],
-        [t('planDelivery.context'), <span className="dt-mono">{version.context}</span>],
-        [t('planDelivery.workflow'), <span className="dt-mono">{version.workflowId}</span>],
-        [t('planDelivery.configuration'), <span className="dt-mono">{version.configuration}</span>],
-        [t('planDelivery.environment'), <span className="dt-mono">{version.environment}</span>],
-      ]} />}
-      {run && <>
-        <KeyValues rows={[
-          [t('planDelivery.run'), <span className="dt-mono">{run.id} · {t('planDelivery.attempt', { attempt: run.attempt })}</span>],
-          [t('planDelivery.runStatus'), <span>{run.checks.map(check => `${check.name}: ${check.status}${check.conclusion ? ` / ${check.conclusion}` : ''}`).join(' · ') || t('empty')}</span>],
-        ]} />
-        <div className="dt-row-meta dt-actions">
-          <ActionLink href={run.url} icon="external">{t('planDelivery.openActions')}</ActionLink>
-          {run.checks.filter(check => check.url).map(check => <ExternalLink key={check.name} href={check.url!}>
-            {t('planDelivery.openCheck', { name: check.name })}</ExternalLink>)}
-        </div>
-      </>}
-      {artifact && <>
-        <KeyValues rows={[
-          [t('planDelivery.artifact'), <span className="dt-mono">{artifact.name} · {artifact.id}</span>],
-          [t('planDelivery.fileName'), <span className="dt-mono">{artifact.fileName}</span>],
-          [t('planDelivery.contentType'), <span className="dt-mono">{artifact.contentType}</span>],
-          [t('planDelivery.size'), <span>{artifact.size.toLocaleString()} {t('planDelivery.bytes')}</span>],
-        ]} />
-        <div className="dt-row-meta dt-actions"><Button variant="outline" size="sm"
-          disabled={downloading || !selectedProject || 'artifactAvailable' in data && data.artifactAvailable === false}
-          onClick={() => { void download() }}>{downloading ? t('loading') : t('planDelivery.download')}</Button></div>
-      </>}
-      {data.status === 'delivered' && <Hint>{t('planDelivery.deliveredAt', { time: when(data.verifiedAt, t('lang')) })}</Hint>}
-      {(data.status === 'released' || data.status === 'released-artifact-unavailable') && <Hint>{t('planDelivery.environmentVerifiedAt',
-        { time: when(data.verification.at, t('lang')) })}</Hint>}
-      {data.status === 'released-unverified' && <Hint>{t('planDelivery.deployedAt', { time: when(data.deployment.at, t('lang')) })}</Hint>}
-    </>}
-  </Section>
-}
-
 export function TicketPage({ id }: { id: string }) {
-  const { t, call } = usePanel()
+  const { t, call, navigate, notify } = usePanel()
   const { restarts } = usePanelData()
+  const hub = useHub()
   const { data, error, reload } = usePoll(() => call('GET tickets/:id', { id }), [id])
   const after = async (request: Promise<unknown>) => { await request; await reload() }
   if (!data) return <><PageHead
@@ -296,7 +190,9 @@ export function TicketPage({ id }: { id: string }) {
     {showPreparationReason && <p className="dt-banner dt-danger dt-mono">
       <span className="dt-banner-label">{t('preparationRejectedPrefix')}</span>{preparationReason}
     </p>}
-    {data.planId && <PlanDelivery key={`${data.planId}:${restarts}`} planId={data.planId} />}
+    {data.planId && <PlanDelivery key={`${data.planId}:${restarts}`} call={call} t={t} planId={data.planId} notify={notify}
+      action={hub.data && <Button variant="ghost" size="sm" icon={<Icon name="pull" size={14} />}
+        onClick={() => navigate({ page: 'plan', id: data.planId, query: { view: 'all', ticket: data.id } })}>{t('plan.locate')}</Button>} />}
     {data.mainline && <Section title={t('mainlineTitle')} icon="pull">
       <KeyValues rows={[
         [t('mainlineStatus'), t(`mainline.${data.mainline.status}`)],

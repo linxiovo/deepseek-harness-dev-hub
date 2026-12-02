@@ -109,6 +109,16 @@ export interface PanelServer {
   plans?: PlanAnswer[]
   /** Plan ids whose detail read refuses, as a project with one unreadable plan would. */
   failPlans?: string[]
+  /** Node details by `<planId>/<nodeId>`; with plans set, an absent node answers `unknownPlanNode`. */
+  planNodes?: Record<string, ApiResponse<'GET plans/:id/nodes/:nodeId'>>
+  /** Delivery evidence by Ticket id; with plans set, an absent Ticket answers `unknownTicket`. */
+  deliveryChecks?: Record<string, ApiResponse<'GET tickets/:id/delivery-check'>>
+  /** Ticket meters by Ticket id; an absent Ticket answers 404. */
+  ticketMeters?: Record<string, ApiResponse<'GET tickets/:id/meter'>>
+  /** Answers `GET doc-tree`; while absent it keeps refusing with `noProject`. */
+  docs?: (query: { path?: string; ticketId?: string }) => ApiResponse<'GET doc-tree'> | Refusal
+  /** The mounted project's native conversation view; while absent the route answers `installationUnavailable`. */
+  conversation?: ApiResponse<'GET project/conversation'>
   /** The project-scoped attention the rail reads; the default has nothing running and nobody waiting. */
   attention?: AttentionSummary
   joined?: Record<string, string>; joining?: Record<string, string>
@@ -335,6 +345,22 @@ function initial(): PanelServer {
 
 /** What `GET plans/:id` answers: the graph without its prompt context, with its node edges. */
 type PlanAnswer = Omit<PlanGraphView, 'context'> & { edges: { from: string; to: string }[] }
+type PlanNodeAnswer = PlanAnswer['nodes'][number]
+/**
+ * The host's selection of `GET plans/:id` (see `src/app/http.ts`): focused nodes and their direct prerequisites unless `view=all`,
+ * then the role, then one edge per prerequisite whose two ends are visible. Totals and summary keep describing the whole Plan.
+ */
+function selectPlan(plan: PlanAnswer, view: string | undefined, role: string | undefined): PlanAnswer {
+  const focus = new Set<string>()
+  if (view !== 'all') for (const node of plan.nodes) if (node.focused) { focus.add(node.id); for (const id of node.blockedBy) focus.add(id) }
+  const nodes = plan.nodes.filter(node => (view === 'all' || focus.has(node.id)) && (!role || node.role === role))
+  const visible = new Set(nodes.map(node => node.id))
+  return { ...plan, nodes, edges: nodes.flatMap(node => node.blockedBy.filter(id => visible.has(id)).map(from => ({ from, to: node.id }))) }
+}
+/** One Plan node as the graph returns it; unspecified, it waits on nothing and is not in focus. */
+export const planNode = (id: string, fields: Partial<PlanNodeAnswer> = {}): PlanNodeAnswer => ({ id, featureId: 'feature', title: id,
+  role: 'backend', acceptance: [1], demonstration: `${id} works`, blockedBy: [], status: 'waiting-for-slot', action: 'waiting-for-slot',
+  focused: false, ...fields })
 export const IDENTITY = { id: 42, login: 'hub-user', noreply: 'hub-user@users.noreply.github.com' }
 export const projectView = (fields: Partial<ProjectView> = {}): ProjectView =>
   ({ id: 'p1', repository: 'acme/widgets', workspace: '/work/widgets', hubSessionId: 'hub-1', ...fields })
@@ -351,11 +377,11 @@ export function installationState(overrides: Partial<InstallationState> = {}): I
 }
 /** One registered plan with explicit per-role stats and summary counts. */
 export function planGraph({ id = 'plan-a', backend = { total: 0, delivered: 0 }, frontend = { total: 0, delivered: 0 },
-  running = 0, awaitingHuman = 0, status = 'in-progress' }: {
+  running = 0, awaitingHuman = 0, status = 'in-progress', nodes = [], goal = '' }: {
   id?: string; backend?: { total: number; delivered: number }; frontend?: { total: number; delivered: number }
-  running?: number; awaitingHuman?: number; status?: PlanGraphView['summary']['status']
+  running?: number; awaitingHuman?: number; status?: PlanGraphView['summary']['status']; nodes?: PlanNodeAnswer[]; goal?: string
 } = {}): PlanAnswer {
-  return { id, handoffId: `h-${id}`, specId: `s-${id}`, status: 'registered', features: [], nodes: [], revision: 1, goal: '',
+  return { id, handoffId: `h-${id}`, specId: `s-${id}`, status: 'registered', features: [], nodes, revision: 1, goal,
     frontier: [], stats: { backend, frontend }, edges: [], backendCount: backend.total, frontendCount: frontend.total,
     summary: { status, running, awaitingHuman } }
 }
@@ -427,7 +453,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   } },
   'POST hub/rotate': { answer: installationUnavailable },
   'GET hub/conversation': { query: ['sessionId'], answer: installationUnavailable },
-  'GET project/conversation': { answer: installationUnavailable },
+  'GET project/conversation': { answer: () => server.conversation ?? installationUnavailable() },
   'GET topic-binding': { answer: installationUnavailable },
   'POST topic-binding': { body: true, answer: installationUnavailable },
   'POST topic-binding/unbind': { answer: installationUnavailable },
@@ -444,15 +470,19 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     const items = server.plans.slice(offset, offset + limit).map(plan => ({ id: plan.id, handoffId: plan.handoffId, specId: plan.specId }))
     return { items, total: server.plans.length, next_offset: offset + limit < server.plans.length ? offset + limit : null }
   } },
-  'GET plans/:id': { query: ['view', 'role'], answer: ({ params }) => {
+  'GET plans/:id': { query: ['view', 'role'], answer: ({ params, query }) => {
     if (!server.plans) return noProject()
     if (server.failPlans?.includes(params.id)) return refuse(500, 'The plan could not be read.')
-    return server.plans.find(plan => plan.id === params.id) ?? refuse(404, 'Unknown plan', { code: 'unknownPlan' })
+    const plan = server.plans.find(item => item.id === params.id)
+    return plan ? selectPlan(plan, query.view, query.role) : refuse(404, 'Unknown plan', { code: 'unknownPlan' })
   } },
-  'GET plans/:id/nodes/:nodeId': { answer: noProject },
-  'GET tickets/:id/delivery-check': { answer: noProject },
+  'GET plans/:id/nodes/:nodeId': { answer: ({ params }) => !server.plans ? noProject()
+    : server.planNodes?.[`${params.id}/${params.nodeId}`] ?? refuse(404, `Unknown Plan node ${params.id}/${params.nodeId}`,
+      { code: 'unknownPlanNode', values: { id: params.id, node: params.nodeId } }) },
+  'GET tickets/:id/delivery-check': { answer: ({ params }) => server.deliveryChecks?.[params.id]
+    ?? (server.plans ? refuse(404, 'Unknown ticket', { code: 'unknownTicket' }) : noProject()) },
   'GET tickets/:id/actions/:commit': { answer: noProject },
-  'GET doc-tree': { query: ['path', 'ticketId'], answer: noProject },
+  'GET doc-tree': { query: ['path', 'ticketId'], answer: ({ query }) => server.docs?.(query) ?? noProject() },
   'GET state': { answer: stateView },
   'GET overview': { answer: overviewView },
   'GET search': { query: ['q'], answer: async ({ query }) => {
@@ -542,7 +572,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     groups: [{ id: 'worker-provider', name: 'Worker provider', models: [{ id: 'worker-model', name: 'Worker model',
       reasoning: { efforts: [{ id: 'high', name: 'High' }] } }] }] }) },
   'GET sessions/:id/meter': { answer: ({ params }) => server.meters[params.id] ?? refuse(404, 'Session not found') },
-  'GET tickets/:id/meter': { answer: () => refuse(404, 'Ticket meter not available in the panel fixture') },
+  'GET tickets/:id/meter': { answer: ({ params }) => server.ticketMeters?.[params.id] ?? refuse(404, 'Ticket meter not available in the panel fixture') },
   'GET plans/:id/meter': { answer: () => refuse(404, 'Plan meter not available in the panel fixture') },
   'GET plans/:id/delivery': { answer: ({ params }) => server.planDeliveries[params.id] ?? refuse(404, 'Plan not found') },
   'GET plans/:id/artifact': { answer: ({ params }) => server.planArtifacts[params.id] ?? refuse(404, 'Plan artifact not found') },

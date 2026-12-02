@@ -34,7 +34,7 @@ it('lists every project, marks the mounted one, and leaves the others unmounted 
   expect(row('acme/widgets').textContent).toContain(zh.projectRunning)
   expect(server.requests.some(request => request.path === 'attention/summary')).toBe(true)
   // The native tabs carry the sub-views.
-  expect(all('[role="tab"]').map(item => item.textContent)).toEqual([zh['tab.overview'], zh['tab.source'], zh['tab.trigger'],
+  expect(all('[role="tab"]').map(item => item.textContent)).toEqual([zh['tab.overview'], zh['tab.plan'], zh['tab.source'], zh['tab.trigger'],
     zh['tab.eval'], zh['tab.execution'], zh['tab.settings']])
   await click(zh.projectNew)
   expect(document.querySelector('[role="dialog"]')).not.toBeNull()

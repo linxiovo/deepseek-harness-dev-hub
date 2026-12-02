@@ -68,7 +68,8 @@ export function HandoffCard({ proposal, decision, act, fallback, project, refres
   </section>
 }
 
-function CredentialCard({ action, call, t, refresh }: { action: Credential; call: Call; t: T; refresh: () => Promise<void> }) {
+/** A credential the Plan waits for: the controlled provider and the host verifier, never a secret field. */
+export function CredentialCard({ action, call, t, refresh }: { action: Credential; call: Call; t: T; refresh: () => Promise<void> }) {
   const request = useRequest(t)
   const [verification, setVerification] = useState<Credential['verification']>()
   const provider = URL.parse(action.providerUrl ?? '')

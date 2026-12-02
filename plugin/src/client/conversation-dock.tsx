@@ -2,10 +2,13 @@
 import { decodeHTML } from 'entities'
 import GithubSlugger from 'github-slugger'
 import { Marked, Parser, type Token, type Tokens } from 'marked'
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ApiResponse } from '../app/api.ts'
-import { ApiError, type Call } from './api.ts'
-import { Button, Pill, Tag } from './controls.tsx'
+import { ApiError, usePoll, type Call } from './api.ts'
+import { Button, Icon, Tag } from './controls.tsx'
+import { EdgeList, FilterGroup, PlanCanvas, PlanStatusBadge, roleOptions, RoleMeter, usePlanReads, viewOptions } from './plan-graph.tsx'
+import { PLAN_ROLES, planActionText, planTone, type PlanRole, type PlanViewMode } from './plan-model.ts'
+import { PlanNodeSheet, type PlanDocTarget } from './plan-node.tsx'
 import { errorText, type T } from './text.ts'
 import { Hint, KeyValues, Section } from './widgets.tsx'
 
@@ -38,173 +41,75 @@ function ReadNotice({ result, t }: { result: Read<unknown> | undefined; t: T }) 
 }
 
 const dockStyle = { padding: 12, overflowWrap: 'anywhere' } as const
-const roles = ['backend', 'frontend'] as const
-const nodeLabels = {
-  answer: 'stage.answer', review: 'stage.review', blocked: 'stage.blocked', failed: 'stage.failed', delivery: 'stage.delivery',
-  queued: 'stage.queued', running: 'stage.working', idle: 'stage.idle', delivered: 'planDelivery.status.delivered', stopped: 'report.stopped',
-  claimed: 'dock.claimed', 'waiting-for-slot': 'dock.waiting-for-slot', launch: 'dock.launch', resume: 'dock.resume',
-  diagnose: 'dock.diagnose', reassigned: 'dock.reassigned', credential: 'dock.credential', 'awaiting-delivery': 'dock.awaiting-delivery',
-  'quota-paused': 'dock.quota-paused', 'waiting-for-budget': 'dock.waiting-for-budget', stalled: 'dock.stalled', paused: 'dock.paused',
-  superseded: 'dock.superseded', predecessors: 'dock.predecessors', 'superseded-writers': 'dock.superseded-writers',
-  'plan-control': 'dock.plan-control', 'invalid-ticket-binding': 'dock.invalid-ticket-binding', 'unverified-delivery': 'dock.unverified-delivery',
-} as const
-const planLabels = { 'in-progress': 'stage.working', waiting: 'dock.waiting', paused: 'dock.paused', completed: 'outcome.completed' } as const
-
-type Catalog = ApiResponse<'GET plans'>
-type PlanGraph = ApiResponse<'GET plans/:id'>
-type PlanNode = ApiResponse<'GET plans/:id/nodes/:nodeId'>
 
 /** A Plan's filtered DAG and node evidence in the conversation dock. An unpinned dock can pick any registered Plan. */
-export function PlanDock({ call, t, planId, nodeId }: DockProps & { planId?: string; nodeId?: string }) {
+export function PlanDock({ call, t, planId, nodeId, onOpenDoc }: DockProps & {
+  planId?: string; nodeId?: string; onOpenDoc?: ((target: PlanDocTarget) => void) | undefined
+}) {
   const [selection, setSelection] = useState<string>()
-  const [catalog, setCatalog] = useState<{ offset: number; earlier: Catalog['items'] }>({ offset: 0, earlier: [] })
-  const [refresh, setRefresh] = useState(0)
-  const loadCatalog = useCallback(() => call('GET plans', { query: { offset: catalog.offset } }), [call, catalog.offset, refresh])
-  const page = useRead(planId === undefined ? loadCatalog : undefined)
-  const items = page?.data && catalog.earlier.length ? [...catalog.earlier, ...page.data.items] : page?.data?.items ?? catalog.earlier
-  const id = planId ?? selection ?? items[0]?.id
-  const next = page?.data?.next_offset
-  return <div className="dt-embedded" style={dockStyle}><Section title={t('dock.planTitle')}
-    action={<Button size="sm" onClick={() => { if (id) setSelection(id); setRefresh(value => value + 1) }}>
-      {t('refreshLabel')}
-    </Button>}>
+  const catalog = usePoll(() => planId === undefined ? call('GET plans', { query: { limit: 100 } }) : Promise.resolve(undefined),
+    [call, planId], 15_000)
+  const items = catalog.data?.items ?? []
+  const id = planId ?? (selection && items.some(item => item.id === selection) ? selection : items[0]?.id)
+  return <div className="dt-embedded dt-plan-dock" style={dockStyle}>
     {planId === undefined && <>
-      <ReadNotice t={t} result={page} />
-      {items.length > 0 && <label className="dt-field">{t('dock.planSelect')}
+      {catalog.error && <p className="dt-error" role="alert">{catalog.error.message}</p>}
+      {!catalog.data && !catalog.error && <p className="dt-hint" role="status">{t('loading')}</p>}
+      {items.length > 1 && <label className="dt-field">{t('dock.planSelect')}
         <select className="dt-select" value={id} onChange={event => setSelection(event.currentTarget.value)}>
           {items.map(item => <option key={item.id} value={item.id}>{item.id}</option>)}
         </select>
       </label>}
-      {page?.data && !items.length && <Hint>{t('progressEmpty')}</Hint>}
-      {next != null && <div><Button size="sm" variant="outline" onClick={() => setCatalog({ offset: next, earlier: items })}>
-        {t('loadMore')}
-      </Button></div>}
+      {catalog.data && catalog.data.total > items.length && <Hint>{t('plan.catalogPartial', { shown: items.length, total: catalog.data.total })}</Hint>}
+      {catalog.data && !items.length && <Hint>{t('plan.noneHint')}</Hint>}
     </>}
-    {id && <PlanView key={id} call={call} t={t} id={id} refresh={refresh} {...planId !== undefined && nodeId !== undefined ? { nodeId } : {}} />}
-  </Section></div>
+    {id && <PlanDockView key={id} call={call} t={t} id={id} onOpenDoc={onOpenDoc} {...nodeId !== undefined && { nodeId }} />}
+  </div>
 }
 
-function PlanView({ call, t, id, nodeId, refresh }: DockProps & { id: string; nodeId?: string; refresh: number }) {
-  const [view, setView] = useState<'focus' | 'all'>('focus')
-  const [role, setRole] = useState<PlanNode['role']>()
-  const [node, setNode] = useState(nodeId)
-  // A refresh is an explicit request for both the current graph and the selected node evidence.
-  const readGraph = useCallback(() => call('GET plans/:id', { id, query: { view, ...role ? { role } : {} } }), [call, id, view, role, refresh])
-  const graph = useRead(readGraph)
-  return <>
-    <div className="dt-filters">
-      {(['focus', 'all'] as const).map(mode => <Pill key={mode} active={view === mode} onClick={() => setView(mode)}>{t(`dock.${mode}`)}</Pill>)}
-    </div>
-    <div className="dt-filters">
-      <Pill active={!role} onClick={() => setRole(undefined)}>{t('decisionFilter.all')}</Pill>
-      {roles.map(end => <Pill key={end} active={role === end} onClick={() => setRole(end)}>{t(`dock.${end}`)}</Pill>)}
-    </div>
-    <ReadNotice t={t} result={graph} />
-    {graph?.data && <PlanGraphView graph={graph.data} t={t} selected={node} select={setNode} />}
-    {node && <NodeRead call={call} t={t} id={id} nodeId={node} refresh={refresh} select={setNode} />}
-  </>
-}
-
-function NodeRead({ call, t, id, nodeId, refresh, select }: DockProps & {
-  id: string; nodeId: string; refresh: number; select: (id: string) => void
+function PlanDockView({ call, t, id, nodeId, onOpenDoc }: DockProps & {
+  id: string; nodeId?: string | undefined; onOpenDoc?: ((target: PlanDocTarget) => void) | undefined
 }) {
-  const load = useCallback(() => call('GET plans/:id/nodes/:nodeId', { id, nodeId }), [call, id, nodeId, refresh])
-  const result = useRead(load)
+  const [view, setView] = useState<PlanViewMode>('focus')
+  const [role, setRole] = useState<PlanRole>()
+  const [node, setNode] = useState(nodeId)
+  const { graph, directory, error, reload } = usePlanReads(call, id, view, role)
+  const needs = [...directory.values()].filter(item => planTone(item) === 'attention')
   return <>
-    <ReadNotice t={t} result={result} />
-    {result?.data && <NodeEvidence node={result.data} t={t} select={select} />}
-  </>
-}
-
-function NodeState({ t, node }: { t: T; node: Pick<PlanNode, 'action' | 'blockedReason'> }) {
-  return <><Tag tone={node.action === 'delivered' ? 'success' : node.blockedReason ? 'warning' : 'neutral'}>{t(nodeLabels[node.action])}</Tag>
-    {node.blockedReason && node.blockedReason !== node.action && <> {t(nodeLabels[node.blockedReason])}</>}</>
-}
-
-const NODE_WIDTH = 176, NODE_HEIGHT = 76, COLUMN_STEP = 216, ROW_STEP = 92
-function graphPositions(graph: PlanGraph) {
-  const incoming = new Map<string, string[]>(graph.nodes.map(node => [node.id, []]))
-  for (const { from, to } of graph.edges) incoming.get(to)?.push(from)
-  const ranks = new Map<string, number>(), heights: number[] = []
-  function rank(id: string): number {
-    const known = ranks.get(id)
-    if (known !== undefined) return known
-    let level = 0
-    for (const parent of incoming.get(id) ?? []) level = Math.max(level, rank(parent) + 1)
-    ranks.set(id, level)
-    return level
-  }
-  const positions = new Map<string, { x: number; y: number }>()
-  for (const node of graph.nodes) {
-    const column = rank(node.id), row = heights[column] ?? 0
-    heights[column] = row + 1
-    positions.set(node.id, { x: column * COLUMN_STEP, y: row * ROW_STEP })
-  }
-  return { positions, width: (heights.length - 1) * COLUMN_STEP + NODE_WIDTH, height: (Math.max(1, ...heights) - 1) * ROW_STEP + NODE_HEIGHT }
-}
-
-function PlanGraphView({ graph, selected, select, t }: { graph: PlanGraph; selected: string | undefined; select: (id: string) => void; t: T }) {
-  const names = new Map(graph.nodes.map(node => [node.id, node.title]))
-  const arrow = useId()
-  const { positions, width, height } = graphPositions(graph)
-  return <>
-    <h3 className="dt-section-title">{graph.goal || graph.id} <Tag tone="neutral">{t(planLabels[graph.summary.status])}</Tag></h3>
-    <div className="dt-stats">{roles.map(end => <span className="dt-stat" key={end}>
-      {t(end === 'backend' ? 'progressBackend' : 'progressFrontend')}
-      <span className="dt-stat-value">{graph.stats[end].delivered} / {graph.stats[end].total}</span>
-    </span>)}</div>
-    {!graph.nodes.length && <Hint>{t('dock.noNodes')}</Hint>}
-    {graph.nodes.length > 0 && <div className="dt-chat-graph" tabIndex={0} aria-label={t('dock.planTitle')}>
-      <div style={{ position: 'relative', width, height }}>
-        <svg className="dt-chat-graph-edges" width={width} height={height} aria-hidden="true">
-          <defs><marker id={arrow} markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="currentColor" /></marker></defs>
-          {graph.edges.map(edge => {
-            const from = positions.get(edge.from), to = positions.get(edge.to)
-            if (!from || !to) return null
-            const start = from.x + NODE_WIDTH, middle = (start + to.x) / 2, y = from.y + NODE_HEIGHT / 2, end = to.y + NODE_HEIGHT / 2
-            return <path key={`${edge.from}:${edge.to}`} d={`M${start} ${y} C${middle} ${y} ${middle} ${end} ${to.x} ${end}`}
-              fill="none" stroke="currentColor" markerEnd={`url(#${arrow})`} />
-          })}
-        </svg>
-        {graph.nodes.map(node => {
-          const position = positions.get(node.id)!
-          return <button key={node.id} type="button" className="dt-chat-graph-node" style={{ left: position.x, top: position.y, width: NODE_WIDTH, height: NODE_HEIGHT }}
-            title={node.title} aria-pressed={selected === node.id} onClick={() => select(node.id)}>
-            <strong>{node.title}</strong><span>{t(`dock.${node.role}`)} · <NodeState t={t} node={node} /></span>
-          </button>
-        })}
+    <header className="dt-plan-dock-head">
+      <span className="dt-plan-eyebrow"><span className="dt-plan-beacon" aria-hidden />{t('dock.planTitle')}</span>
+      <Button size="sm" variant="ghost" icon={<Icon name="refresh" size={13} />} aria-label={t('refreshLabel')} title={t('refreshLabel')}
+        onClick={() => { void reload() }} />
+    </header>
+    {error && <p className="dt-error" role="alert">{error.message}</p>}
+    {!graph && !error && <p className="dt-hint" role="status">{t('loading')}</p>}
+    {graph && <>
+      <div className="dt-plan-dock-title">
+        <strong>{graph.goal || graph.id}</strong>
+        <PlanStatusBadge t={t} status={graph.summary.status} />
       </div>
-    </div>}
-    {graph.edges.length > 0 && <details className="dt-section" aria-label={t('dock.edges')}>
-      <summary>{t('dock.edges')}</summary>
-      <ul className="dt-md">{graph.edges.map(edge => <li key={`${edge.from}:${edge.to}`}>
-        {names.get(edge.from) ?? edge.from} → {names.get(edge.to) ?? edge.to}
-      </li>)}</ul>
-    </details>}
+      <p className="dt-plan-dock-summary">{t('chat.progress', { running: graph.summary.running, awaiting: graph.summary.awaitingHuman })}</p>
+      <div className="dt-plan-dock-meters">
+        {PLAN_ROLES.map(end => <RoleMeter key={end} t={t} role={end} {...graph.stats[end]} />)}
+      </div>
+      {needs.length > 0 && <ul className="dt-plan-needs-list" aria-label={t('plan.needsYou')}>{needs.map(item => <li key={item.id}>
+        <button type="button" className="dt-plan-need" onClick={() => setNode(item.id)}>
+          <span className="dt-plan-need-title">{item.title}</span>
+          <span className="dt-plan-need-action">{planActionText(t, item, directory)}</span>
+        </button>
+      </li>)}</ul>}
+      <div className="dt-plan-dock-filters">
+        <FilterGroup size="sm" label={t('plan.viewFilter')} value={view} options={viewOptions(t)} onChange={setView} />
+        <FilterGroup size="sm" label={t('plan.roleFilter')} value={role ?? 'all'} options={roleOptions(t, graph.stats)}
+          onChange={next => setRole(next === 'all' ? undefined : next)} />
+      </div>
+      <PlanCanvas compact graph={graph} directory={directory} t={t} selected={node} onSelect={setNode} label={t('dock.planTitle')}
+        empty={<p className="dt-hint">{t(view === 'focus' && !role ? 'plan.emptyFocus' : 'dock.noNodes')}</p>} />
+      <EdgeList t={t} graph={graph} directory={directory} />
+      {node && <PlanNodeSheet variant="inline" call={call} t={t} planId={id} nodeId={node} directory={directory} onSelect={setNode}
+        onClose={() => setNode(undefined)} onOpenDoc={onOpenDoc} onChanged={() => { void reload() }} />}
+    </>}
   </>
-}
-
-function NodeEvidence({ node, select, t }: { node: PlanNode; select: (id: string) => void; t: T }) {
-  const rows: [string, ReactNode][] = [[t('statusTitle'), <NodeState t={t} node={node} />], [t('dock.demonstration'), node.demonstration]]
-  if (node.blockedBy.length) rows.push([t('dock.edges'), node.blockedBy.map(id => <Pill key={id} active={false} onClick={() => select(id)}>{id}</Pill>)])
-  if (node.superseded?.replacements.length) rows.push([t('dock.replacements'), node.superseded.replacements.map(id =>
-    <Pill key={id} active={false} onClick={() => select(id)}>{id}</Pill>)])
-  if (node.ticketId) rows.push([t('ticketId'), <code className="dt-mono">{node.ticketId}</code>])
-  if (node.execution?.worktree) rows.push([t('executionWorktree'), <code className="dt-mono">{node.execution.worktree}</code>])
-  if (node.execution?.branch) rows.push([t('executionBranch'), <code className="dt-mono">{node.execution.branch}</code>])
-  if (node.execution?.base) rows.push([t('executionBaseSha'), <code className="dt-mono">{node.execution.base.sha}</code>])
-  if (node.delivery) rows.push([t('mainlineCandidate'), <code className="dt-mono">{node.delivery.candidate}</code>],
-    [t('mainlineIntegration'), <code className="dt-mono">{node.delivery.integration}</code>],
-    [t('mainlineActual'), <code className="dt-mono">{node.delivery.actual}</code>])
-  return <Section title={node.title} count={node.id}>
-    <KeyValues rows={rows} />
-    {node.criteria.length > 0 && <div className="dt-section">
-      <h4 className="dt-section-title">{t('dock.criteria')}</h4>
-      <ul className="dt-md">{node.criteria.map(criterion => <li key={criterion.id}>
-        <strong>{criterion.id}. {criterion.statement}</strong><p>{criterion.observable}</p>
-      </li>)}</ul>
-    </div>}
-  </Section>
 }
 
 type Doc = ApiResponse<'GET doc-tree'>
@@ -230,10 +135,11 @@ function sameRevision(a: Doc['source'], b: Doc['source']): boolean {
 const missing = (result: DocRead): boolean => result.kind === 'failure' && result.error instanceof ApiError && result.error.missing
 
 /** Browse one mounted project's mainline or one Ticket's committed Doc Tree. Never substitute sources. */
-export function DocTreeDock({ call, t, ticketId }: DockProps & { ticketId?: string }) {
-  const [navigation, setNavigation] = useState<{ call: Call; ticketId: string | undefined; target: DocTarget }>()
-  const navigate = (target: DocTarget) => setNavigation({ call, ticketId, target })
-  const target = navigation?.call === call && navigation.ticketId === ticketId ? navigation.target : ROOT
+export function DocTreeDock({ call, t, ticketId, path }: DockProps & { ticketId?: string; path?: string }) {
+  const seeded = useMemo<DocTarget>(() => ({ ...(path ? { path } : {}), history: [] }), [path])
+  const [navigation, setNavigation] = useState<{ call: Call; ticketId: string | undefined; seed?: string; target: DocTarget }>()
+  const navigate = (target: DocTarget) => setNavigation({ call, ticketId, seed: path, target })
+  const target = navigation?.call === call && navigation.ticketId === ticketId && navigation.seed === path ? navigation.target : seeded
   const load = useCallback(async (current: () => boolean) => {
     const result = await readDocument(call, ticketId, target.path)
     if (!current() || !target.from || !(result.kind === 'document' ? !sameRevision(target.from, result.doc.source) : missing(result))) {

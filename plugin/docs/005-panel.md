@@ -24,7 +24,7 @@ A host that answers `installationUnavailable` has no project management; the pan
 
 The latest completed Hub turn shows current credential and quota blockers. A credential card links to the controlled provider and checks the host verifier without a secret field. Failed verification keeps that work on hold. The quota card distinguishes exhausted, incomplete and reserved usage; project/default increases require a separate versioned proposal and approval. A limit configured separately for a node is not changed by approving the project default. See `015-scoped-attention.md`, `016-run-limits.md` and `019-confirmed-settings.md`. The handoff card and manual confirmation are described in `009-handoff.md#confirmation`.
 
-Plan DAG starts in focus mode, can show the full graph or one role, and opens node evidence without changing the chat. Doc Tree starts on mainline from the Hub, or on the selected Ticket's candidate from its Worker Plan tab. It labels the source and commit, and reopens the same scope's root if navigation detects a changed commit. A missing candidate document does not fall back to mainline. Use the native right-side tabs to keep both views available.
+Plan DAG in the right sidebar is the same canvas as the [Plan tab](#plan), compact: it starts in focus mode, can show the full graph or one role, keeps both roles' totals through the filters and opens a node's drawer below the canvas without changing the chat. An interface document opened there switches to the Doc Tree tab at that path. Doc Tree starts on mainline from the Hub, or on the selected Ticket's candidate from its Worker Plan tab. It labels the source and commit, and reopens the same scope's root if navigation detects a changed commit. A missing candidate document does not fall back to mainline. Use the native right-side tabs to keep both views available.
 
 ## Three questions
 
@@ -36,16 +36,29 @@ Opening the panel answers three questions, in this order:
 
 ## Tabs
 
-The tabs follow the workflow: **Overview**, **Source**, **Trigger**, **Eval**, **Execution**, and **Settings**. Until repository and account setup succeeds, Overview shows what is missing and links to the relevant setting.
+The tabs follow the workflow: **Overview**, **Plan**, **Source**, **Trigger**, **Eval**, **Execution**, and **Settings**. Plan appears only with project management, since plans are read in a mounted project's scope. Until repository and account setup succeeds, Overview shows what is missing and links to the relevant setting.
 
 | Tab | Shows |
 | --- | --- |
 | Overview | Tickets needing action, system problems, activity counts for the last 24 hours, and Executor load. Each block links to its detailed page |
+| Plan | The current Plan as a dependency graph: where a person is needed, each role's delivered share, and every node's evidence |
 | Source | Source state, setup problems and non-zero counts. Filtered Triggers and dropped messages cover the same 24-hour window as Overview |
 | Trigger | Threads filtered by Subscribed, Evaluating, New Triggers in 24 h, or All Threads. Each Thread shows its Triggers newest first, Decisions and Subscriptions |
 | Eval | Decisions with their reason and matched rules |
 | Execution | Executor state, Pause processing, and Tickets filtered by Open, Pending, Working, Waiting for a Trigger or Ended. Ticket details show actions, authorization, waiting Inputs, Subscriptions, Assignments, and the execution's worktree facts |
 | Settings | Sources, Eval, Execution, Prompts and Deployment. Each group includes its save history |
+
+### Plan
+
+The page opens on the Hub's current Plan, or the first registered one, and keeps the Plan, filters and selected node in the route. It reads the graph through the host's `view` and `role` filters and the whole revision beside it, so a hidden prerequisite keeps its name and role.
+
+- **Top:** the Plan's own status from `summary.status`. A node that waits never relabels a Plan in progress; only a whole-Plan pause or no progressable work shows the Plan as waiting. One ring per role states its ticket count and delivered share, with an arc per node state; counters give running, awaiting a person and delivered. **Needs you** lists the nodes waiting for an answer, an account or a failed input delivery, each opening its drawer.
+- **Filters:** **Focus** (running and need-you nodes with their direct prerequisites) or **Full graph**, and one role. Each role option carries its delivered and total count. A filter hides nodes, never totals, and an empty view says which filter emptied it with the one step that shows nodes again.
+- **Canvas:** a backend lane above a frontend lane, columns by dependency depth, one node per Ticket and one edge per visible prerequisite, each with its own port. A dependency that skips a column runs on a rail at the top of its target's lane rather than under other cards. Each card states its title, role, current action and wait in words, such as **等前置接口合入** with the prerequisite's name or **待配置账号** with the account. Color, glyph and outline repeat that state; the edge list under the canvas gives the dependencies as text. Hover or focus lights a node's lineage; arrow keys walk prerequisites and dependents; Ctrl or Cmd with the wheel zooms; **Fit** shows every node; **Full screen** keeps the filters at hand.
+- **Node drawer:** prerequisites and dependents in the header open their own drawers. Tabs: **Acceptance** (the registered criteria and demonstration); **Execution** (Ticket stage, worktree, branch, base, preparation and writer, the claim and any formal receipt); **Reviews & checks** (delivery-check readiness and its gaps in words, both review lanes, per-criterion results, tests, Doc Tree check, CI and formal delivery); **Interface docs** (the node's own contract and each backend prerequisite's, read from that Ticket's candidate while it is undelivered and from mainline otherwise); **Usage** (attributed Ticket usage, with unreported values and unobserved calls named, and project overhead kept out of the total); **Artifact** (Plan delivery, saying plainly when no artifact exists yet). A node without a Ticket says it has no execution, review or usage evidence instead of reading any. A credential the node waits for shows the controlled provider and verifier, never a secret field.
+- **Doc Tree:** an interface document opens in its own sheet beside the graph; dependency navigation and documents never merge into one tree. Escape closes the top layer first.
+
+Motion follows the reduced-motion setting: entrances, flowing edges into running work, a pulse on nodes that need a person and the glide of a re-layout all stop when it is set.
 
 ### Reading individual records
 
@@ -57,7 +70,7 @@ Ticket details show the originating Trigger, Decision and reason, scope and Poli
 
 The Ticket, Plan and project usage query contract is in `plugin/docs/014-project-metering.md`.
 
-For a Plan Ticket, **Plan delivery** keeps the regression package, exact release target, actual deployment and verified environment result separate. See `plugin/docs/017-plan-integration.md`.
+For a Plan Ticket, **Plan delivery** keeps the regression package, exact release target, actual deployment and verified environment result separate, and **Show in Plan graph** opens the node that claimed the Ticket. See `plugin/docs/017-plan-integration.md`.
 
 ## Settings groups
 

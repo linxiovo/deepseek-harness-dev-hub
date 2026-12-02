@@ -516,8 +516,14 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/index.tsx` | The client plugin entry: the sidebar entry, the main panel and the page in DeepSeek Harness's Plugin Manager |
 | `src/client/hub-conversation.ts` | Follows a retired Hub to its published successor inside the mounted project's native Web conversation |
 | `src/client/conversation.tsx` | Registers native conversation and Workspace row contributions and the right-sidebar tabs; shares one project read across them |
-| `src/client/conversation-cards.tsx` | Renders the exact Handoff offer and controlled credential or quota actions without collecting secrets |
-| `src/client/conversation-dock.tsx` | Scoped Plan DAG and committed Doc Tree right-sidebar views |
+| `src/client/conversation-cards.tsx` | Renders the exact Handoff offer and controlled credential or quota actions without collecting secrets; the Plan node drawer reuses its credential card |
+| `src/client/conversation-dock.tsx` | Scoped Plan DAG and committed Doc Tree right-sidebar views; the Plan view is the shared canvas with its node drawer inline, and an interface document opens in the Doc Tree tab |
+| `src/client/plans.tsx` | The Plan tab: the Plan's own status, each role's ring and who needs a person, the focus and role filters, the canvas, the node drawer, the full-screen canvas and the Doc Tree sheet, with the Plan, filters and selected node kept in the route |
+| `src/client/plan-graph.tsx` | The Plan canvas — role lanes, columns by dependency depth, one node per Ticket and one edge per visible prerequisite, zoom, pan and arrow-key walking — with the reads it draws from, the filter group, role rings and meters, tone glyphs and the legend |
+| `src/client/plan-layout.ts` | The canvas geometry as pure functions: lanes, columns, ordering, spread ports, rails for dependencies that skip a column, and one edge path shape so a filter change can morph it |
+| `src/client/plan-model.ts` | The panel's reading of the Plan views: node tones, the words for each action and wait (such as an interface a frontend node waits for or an account to set up), the Plan status, the two review lanes and where a contract is read from |
+| `src/client/plan-node.tsx` | The node drawer: dependency navigation, then acceptance, execution and worktree, reviews and verification, interface documents, Ticket usage and the Plan artifact, each read only when its tab opens and empty with a reason when the node has no Ticket |
+| `src/client/plan-delivery.tsx` | Plan-level verification, artifact and release, shared by the Ticket page and the node drawer without reading panel context |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route, inside the hub shell that puts the project rail around them |
 | `src/client/hub.tsx` | The installation reads the hub shell shares — GitHub onboarding, the project catalog and the runtime — read together, with the refusal wording the panel owns |
 | `src/client/onboarding.tsx` | The first-run guide: verify GitHub, save the backend, frontend and optional lightweight models, state the presets and the runtime window, then register the first project |
@@ -528,14 +534,14 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/route.ts` | The tabs, the settings groups, the typed routes that `parseRoute` reads, and the route memory with the settings group opened last |
 | `src/client/overview.tsx` | The overview: who waits for a person, problems, activity, Executor load and the hub's delivery progress |
 | `src/client/source.tsx`, `trigger.tsx`, `eval.tsx`, `execution.tsx` | One file per stage: its status, and its settings where it has some |
-| `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments |
+| `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments; a Plan Ticket links to its node in the Plan graph |
 | `src/client/settings.tsx` | The Settings tab: the group navigation and the group on screen |
 | `src/client/settings-kit.tsx` | The building blocks of settings blocks: the settings the stage groups share, `useBlockDraft`, the fields, among them a Source kind's, and the history of saves |
 | `src/client/prompts.tsx` | The Prompts settings: the page owns the view it read and its editor the draft, and the Edit, Full prompt and History tabs render from them; a built-in part's editor shows a changed default and keeps or drops the override |
 | `src/client/prompt-config.ts` | The prompt configuration by section, by the team sections, skill names, built-in parts (`part/<key>`, with `withOverride`) and part headings the prompt views give, and the line diff of the full prompt, as pure functions |
 | `src/client/deployment.tsx` | The Deployment settings, also shown in DeepSeek Harness's Plugin Manager |
 | `src/client/draft.tsx` | Settings drafts: `draftReducer`, their states and their merge with a newer saved revision, `saveBarText`, the save bar's line, and the save bar |
-| `src/client/controls.tsx` | Local copies of DeepSeek Harness's controls, which follow its markup, keyboard behaviour and design tokens, since the bundle does not import `@deepseek-ai/dsh-client-ui-primitives`; they read no context |
+| `src/client/controls.tsx` | Local copies of DeepSeek Harness's controls, which follow its markup, keyboard behaviour and design tokens, since the bundle does not import `@deepseek-ai/dsh-client-ui-primitives`; they read no context. `useLayer` stacks open overlays so Escape and Tab trapping act on the top one only |
 | `src/client/widgets.tsx` | The small components the pages share, which read the panel's context: sections, page heads, load states, times, links, confirmed actions, the setup check and Markdown |
 | `src/client/rows.tsx` | The rows the pages share: a Ticket, a Thread and a Decision, a Thread's chip, and the folding of runs of automated messages |
 | `src/client/markdown.ts` | The Markdown subset of reports and questions, and the bare addresses in messages, as blocks and inline parts |
@@ -623,7 +629,9 @@ The TypeScript build configuration uses tsdown's automatic loader. The `unrun` d
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
 | `tests/verify-linux.spec.ts` | `scripts/verify-linux.mjs` against temporary git repositories and external Linux/WSL boundaries: fixed-commit export, native tool preflight, failure exit with preserved logs and paths with spaces |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, verified Session navigation, validated project/Ticket deep links and route memory, the local controls, and the panel's imports, which have no cycle |
-| `tests/conversation-dock.spec.tsx` | Plan focus, role filters and directed dependencies; committed Doc Tree isolation and revision changes during navigation |
+| `tests/conversation-dock.spec.tsx` | Plan focus, role filters that keep both roles' totals, directed dependencies, inline node evidence and the interface a frontend node waits for opened in the Doc Tree tab; committed Doc Tree isolation and revision changes during navigation |
+| `tests/plan-graph.spec.ts` | The Plan read model and layout: one node per Ticket and one edge per prerequisite with separate ports, role lanes, dependency-depth columns, rails for skipped columns, morphable paths, worded actions and waits, review lanes and contract sources |
+| `tests/panel-plan.spec.tsx` | The Plan tab against the fake management API: focus and full graph, per-role tallies through filters, worded states, the node drawer's tabs, an unclaimed node, separate dependency and Doc Tree entrances, layered Escape and Ticket links |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |
 | `tests/panel-onboarding.spec.tsx`, `tests/panel-hub.spec.tsx` | The first-run guide — a refused GitHub check as a result, the whole Executor block saved, a moved revision, the presets and the first project — and the project workspace: the rail, a switch that waits for the mount, per-role progress from plan stats, and the old-host fallback |

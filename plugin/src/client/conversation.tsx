@@ -20,7 +20,7 @@ import type { T } from './text.ts'
 type Project = ApiResponse<'GET project/conversation'>
 type Worker = Project['workers'][number]
 type PlanTarget = { projectId: string; planId?: string; nodeId?: string }
-type DocTarget = { projectId: string; ticketId?: string }
+type DocTarget = { projectId: string; ticketId?: string; path?: string }
 type ProjectSnapshot = { project: Project; workers: ReadonlyMap<string, Worker> }
 type TabParams = SidebarRightTabInfo['tab']['navigation']['params']
 const PLAN = 'superagent-plan', DOC = 'superagent-doc-tree', ENTRY = 'dsh-superagent'
@@ -198,7 +198,10 @@ export function registerConversation(ctx: Context, t: T, ns: 'dshSuperagent'): v
             { projectId: params.projectId, ...(worker && { ticketId: worker.ticketId }) })}>{t('dock.docTitle')}</Button>
           : <Button size="sm" onClick={() => void openDock(sessionId, PLAN, href(snapshot.project, worker?.planId ?? snapshot.project.planId, worker?.nodeId))}>{t('chat.openDag')}</Button>}
       </div>
-      {tab.kind === PLAN ? <PlanDock t={t} call={call} {...params} /> : <DocTreeDock t={t} call={call} {...params} />}
+      {/* A document opens in the Doc Tree tab: dependencies and documents stay separate entrances. */}
+      {tab.kind === PLAN ? <PlanDock t={t} call={call} {...params}
+        onOpenDoc={target => void openDock(sessionId, DOC, { projectId: params.projectId, ...target })} />
+        : <DocTreeDock t={t} call={call} {...params} />}
     </div>
   }
   function Handoff({ sessionId, ...props }: ActionCardBodyProps<'dshSuperagent'>) {

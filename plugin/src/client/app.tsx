@@ -11,6 +11,7 @@ import { GLOSSARY, GLOSSARY_VALUES, en, zh, type DshSuperagentKey } from './loca
 import { HubProvider, useHub } from './hub.tsx'
 import { HubNotice, Onboarding } from './onboarding.tsx'
 import { OverviewPage } from './overview.tsx'
+import { PlanPage } from './plans.tsx'
 import { ProjectRail } from './projects.tsx'
 import { PanelProvider, usePanel, usePanelData } from './provider.tsx'
 import { HOME, TABS, initialLocation, lastSettingsGroup, remember, routeLabel, settingsRoute, type Location, type Route,
@@ -185,6 +186,8 @@ function Pages({ route, openTab, deploymentForm, target }: { route: Route; openT
   const page = (() => {
     switch (route.page) {
       case 'overview': return <OverviewPage />
+      // A host without installation management has no project scope to read plans in; until the hub answers, wait.
+      case 'plan': return workspace ? <PlanPage route={route} /> : hub.legacy ? <p className="dt-hint">{t('plan.hostUnsupported')}</p> : waiting
       case 'source': return <SourceStatus />
       case 'trigger': return route.id !== undefined ? <ThreadPage key={route.id} id={route.id} target={route.query?.trigger} />
         : <TriggerStatus filter={route.query?.filter ?? 'subscribed'} />
@@ -196,12 +199,13 @@ function Pages({ route, openTab, deploymentForm, target }: { route: Route; openT
         group={route.query.group} query={route.query} deploymentForm={deploymentForm} /> : waiting
     }
   })()
-  const content = <div className="dt-column">
+  const tabs = workspace ? TABS : TABS.filter(value => value !== 'plan')
+  const content = <div className="dt-column" data-wide={route.page === 'plan' || undefined}>
     <Header masterId={state?.masterId} />
     {workspace && workspace.onboarding.status !== 'ready' && <HubNotice view={workspace.onboarding} />}
     {error && state && <p className="dt-error" role="status">{error.message}</p>}
     <SegmentedTabs className="dt-tabs" label={t('pagesLabel')} value={route.page} onChange={openTab}
-      items={TABS.map(value => ({ value, label: t(`tab.${value}`), id: `dt-tab-${value}`, panelId: 'dt-page' }))} />
+      items={tabs.map(value => ({ value, label: t(`tab.${value}`), id: `dt-tab-${value}`, panelId: 'dt-page' }))} />
     <main id="dt-page" role="tabpanel" aria-labelledby={`dt-tab-${route.page}`} className="dt-main">{page}</main>
   </div>
   return <div className="dt-page">{workspace ? <div className="dt-hub"><ProjectRail />{content}</div> : content}</div>

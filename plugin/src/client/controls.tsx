@@ -3,7 +3,7 @@
  * Mirrors DSH ui-primitives markup and keyboard behavior without coupling to its internal package API.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent,
-  type ReactNode } from 'react'
+  type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
 const cx = (...names: (string | false | undefined)[]) => names.filter(Boolean).join(' ')
@@ -179,26 +179,41 @@ function trapTab(event: globalThis.KeyboardEvent, dialog: HTMLElement) {
     target?.focus()
   }
 }
+/** Open overlays, innermost last: Escape and Tab trapping act only on the top one, so closing a drawer leaves its page open. */
+const layers: object[] = []
+/**
+ * Makes `ref` the top overlay while `active`: focuses it, closes it on Escape, traps Tab inside it and restores focus to its opener.
+ * `onClose` is read through a ref so parent re-renders (e.g., background polls) do not re-run the effect and reset focus.
+ */
+export function useLayer(ref: RefObject<HTMLElement | null>, active: boolean, onClose: () => void) {
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    if (!active) return
+    const layer = {}
+    layers.push(layer)
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+    ref.current?.focus()
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (layers.at(-1) !== layer || !ref.current) return
+      if (event.key === 'Escape') { event.preventDefault(); close.current() }
+      else if (event.key === 'Tab') trapTab(event, ref.current)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      layers.splice(layers.indexOf(layer), 1)
+      opener?.focus()
+    }
+  }, [active, ref])
+}
 /** Accessible modal dialog with focus trapping, Escape/backdrop dismissal, and focus restoration. */
 export function Modal({ open, onClose, title, closeLabel, description, footer, className, children }: {
   open: boolean; onClose: () => void; title: string; closeLabel: string; description?: string; footer?: ReactNode; className?: string
   children?: ReactNode
 }) {
   const dialog = useRef<HTMLDivElement>(null)
-  // Keep `onClose` in a ref so parent re-renders (e.g., background polls) do not re-run the effect and reset focus.
-  const close = useRef(onClose)
-  close.current = onClose
-  useEffect(() => {
-    if (!open) return
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
-    dialog.current?.focus()
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') close.current()
-      else if (event.key === 'Tab' && dialog.current) trapTab(event, dialog.current)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => { document.removeEventListener('keydown', onKeyDown); opener?.focus() }
-  }, [open])
+  useLayer(dialog, open, onClose)
   if (!open) return null
   return createPortal(<div className="dt-modal-root" role="presentation">
     <div className="dt-modal-mask" aria-hidden="true" onClick={onClose} />

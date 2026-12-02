@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-24T06:34:57Z",
-  "updated_at": "2026-12-01T14:13:26Z",
+  "updated_at": "2026-12-01T14:48:55Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -1955,9 +1955,9 @@
     },
     "plugin/tests/handoff-card.spec.ts": {
       "role": "observe",
-      "sha256": "10539443a5174378b277bb96d9265517a1ae4f14bbb53e393d4af672335ae7bb",
-      "size": 12517,
-      "normalized_sha256": "10539443a5174378b277bb96d9265517a1ae4f14bbb53e393d4af672335ae7bb"
+      "sha256": "4492be28ccc7afebed0b491c058fd3c44664b0a73b3393e27b09c9ec4dc7d666",
+      "size": 12552,
+      "normalized_sha256": "4492be28ccc7afebed0b491c058fd3c44664b0a73b3393e27b09c9ec4dc7d666"
     },
     "plugin/tests/handoff.spec.ts": {
       "role": "observe",

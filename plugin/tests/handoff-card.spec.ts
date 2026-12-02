@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -37,7 +37,7 @@ async function host({ id = hubId, seed, enabled = true }: {
   const effects = new Effects(db, new HealthBoard())
   const planned = vi.fn(async (_id: string) => {})
   effects.handle('planning', async ({ handoffId }) => { await planned(handoffId) })
-  const project = { id: projectId, repository: 'acme/widgets', workspace: directory }
+  const project = { id: projectId, repository: 'acme/widgets', workspace: realpathSync.native(directory) }
   const handoffs = new Handoffs(db, effects, project)
   const ctx = new Context()
   dispose = async () => { await ctx.fiber.dispose(); await effects.drain(); db.close() }

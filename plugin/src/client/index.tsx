@@ -12,12 +12,13 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { openKnownSession, projectNavigation, SessionNavigationError } from '../navigation.ts'
 import { App } from './app.tsx'
+import { registerConversation } from './conversation.tsx'
 import { PluginConfig, usePageForm } from './deployment.tsx'
-import { followHubConversation, type MountedConversation } from './hub-conversation.ts'
+import { followHubConversation } from './hub-conversation.ts'
 import { en, zh } from './locales.ts'
 import type { T } from './text.ts'
 
-type ClientContext = Context & { sessions: ISessions; sidebarRight: { mounted: MountedConversation } }
+type ClientContext = Context & { sessions: ISessions }
 const NS = 'dshSuperagent'
 const PANEL_ID = 'dsh-superagent' as MainPanelId
 const ENTRY = 'dsh-superagent'
@@ -55,7 +56,7 @@ function Mounted({ ctx, t }: { ctx: ClientContext; t: T }) {
   return <App t={t} openSession={openSession} deploymentForm={form} />
 }
 
-export const inject = ['slots', 'locale', 'sessions', 'uiWorkspace', 'layout', 'sidebarRight']
+export const inject = ['slots', 'locale', 'sessions', 'uiWorkspace', 'layout', 'sidebarRight', 'sidebarRightTabs', 'actionCards']
 /** Registers the panel, sidebar icon, and Plugin Manager config view; `configForms` is optional (without it, machine settings are read-only). */
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-superagent: dictionaries')
@@ -63,6 +64,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => followHubConversation({ mounted: ctx.sidebarRight.mounted, sessions: ctx.sessions, t,
     openSession: id => ctx.uiWorkspace.openSession(id),
     reportError: failure => console.warn('dsh-superagent: could not follow the project Hub', failure) }), 'dsh-superagent: Hub conversation')
+  registerConversation(ctx, t, NS)
   const target = projectNavigation(window.location.search)
   let opened = false
   ctx.slots.inject('main', () => {

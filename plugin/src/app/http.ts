@@ -60,6 +60,7 @@ export interface HttpHost {
   /** Successor of a completed retired Hub root in the mounted project; undefined for non-members or an unfinished map. */
   hubConversation?(sessionId: string): string | undefined
   ownsSession?(id: string): boolean | Promise<boolean>
+  projectConversation?(): ApiResponse<'GET project/conversation'> | undefined
   readonly store: Store
   /** Feishu message links resolved since startup, used by search to match AppLink URLs. */
   readonly sourceLinks: Pick<TextCache, 'entries'>
@@ -302,6 +303,7 @@ const projectMeterRoutes: Partial<Record<keyof Api, true>> = {
 
 const requiredProjectRoutes: Partial<Record<keyof Api, true>> = {
   'GET hub/conversation': true, 'GET plans/:id/delivery': true, 'GET plans/:id/artifact': true,
+  'GET project/conversation': true,
   'GET project/inspection': true, 'POST project/inspection/:id/repair': true,
   'GET plans': true, 'GET plans/:id': true, 'GET plans/:id/nodes/:nodeId': true,
   'GET tickets/:id/delivery-check': true, 'GET tickets/:id/actions/:commit': true, 'GET doc-tree': true,
@@ -399,6 +401,11 @@ function routes(ctx: Context, runtime: HttpHost): Routes {
       if (!parsed.success) throw new RouteError(400, 'Invalid hub conversation query')
       const successor = runtime.hubConversation?.(parsed.data.sessionId)
       return { target: successor === undefined ? null : { projectId, sessionId: successor } }
+    },
+    'GET project/conversation': () => {
+      const view = runtime.projectConversation?.()
+      if (!view) throw new InstallationError(409, 'noProject')
+      return view
     },
     'GET topic-binding': () => topicBindingOf(runtime).view(),
     'POST topic-binding': async ({ body, write }) => {
@@ -654,10 +661,16 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => Promise<voi
     } finally { writing = undefined; activeWrite = undefined }
   }
   const disposers = [
-    ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res) => {
+    ctx.webServer.register({ kind: 'prefix', path: '/orchestrator',
+      // Browser requests keep native Web authentication. Loopback command-line clients use the required marker below.
+      auth: ({ headers }) => headers instanceof Headers || headers.origin !== undefined
+        || headers['sec-fetch-site'] !== undefined || headers.cookie !== undefined ? 'required' : 'anonymous',
+      handler: async (req, res, peer) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
-      if (!sameOrigin(req, ctx.webServer.port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
+      const port = ctx.webServer.port
+      if (port === undefined || !sameOrigin(req, port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
+      if (peer && peer.principal.kind !== 'owner') { json(res, 403, { error: 'Management requires the profile owner' }); return }
       let installationRoute = false
       let attentionRoute = false
       let confirmationRoute = false
@@ -686,7 +699,8 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => Promise<voi
         if ((route.key === 'GET plans' || route.key === 'GET plans/:id' || route.key === 'GET doc-tree') &&
             url.searchParams.size !== Object.keys(query).length) throw new RouteError(400, 'Duplicate query parameter')
         if ((route.key === 'GET plans/:id/nodes/:nodeId' || route.key === 'GET tickets/:id/delivery-check'
-          || route.key === 'GET tickets/:id/actions/:commit' || route.key === 'GET runtime/mode' || route.key === 'PUT runtime/mode') && url.searchParams.size !== 0) {
+          || route.key === 'GET project/conversation' || route.key === 'GET tickets/:id/actions/:commit'
+          || route.key === 'GET runtime/mode' || route.key === 'PUT runtime/mode') && url.searchParams.size !== 0) {
           throw new RouteError(400, 'Unexpected query parameter')
         }
         if (attentionRoute && (route.key === 'GET attention/summary'

@@ -1,24 +1,19 @@
 /** The bundle's patch, read with the entry-list dialect DSH reads bundle patches with, and the agent preset it defines. */
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { applyEntryPatches, parseEntryYaml, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import { expect, it } from 'vitest'
 import { INSPECTION_PRESET, PLANNER_PRESET, ROUTER_PRESET, WORKER_PRESET } from '../src/app/sessions.ts'
 import { LOOKUP_PRESET } from '../src/app/lightweight-lookup.ts'
 
 interface Row { id?: string; name: string; disabled?: unknown; config?: Record<string, unknown> & { plugins?: Row[] } | Row[] }
 /** The patch as DSH reads it: Cordis's include plugin parses `!!js` scalars, and applies the inserts to an entry list. */
-async function patched(): Promise<Row[]> {
-  const cordis = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/cordis/package.json'))
-  const include = cordis.resolve('@deepseek-ai/cordis-plugin-include')
-  const { entryListSchema, applyEntryPatches } = await import(include) as {
-    entryListSchema: unknown; applyEntryPatches(data: Row[], patches: unknown[], warn: (message: string) => void): Row[] }
-  const yaml = await import(createRequire(include).resolve('js-yaml')) as { load(text: string, options: { schema: unknown }): unknown }
-  const patches = yaml.load(readFileSync(join(import.meta.dirname, '..', 'cordis.patch.yml'), 'utf8'), { schema: entryListSchema }) as unknown[]
+function patched(): Row[] {
+  const patches = parseEntryYaml(readFileSync(join(import.meta.dirname, '..', 'cordis.patch.yml'), 'utf8')) as PatchOptions[]
   const warnings: string[] = []
-  const rows = applyEntryPatches([], patches, message => { warnings.push(message) })
+  const { data } = applyEntryPatches([], patches, message => { warnings.push(message) })
   expect(warnings).toEqual([])
-  return rows
+  return data
 }
 /** Every plugin row of a preset, those inside groups too. */
 const flat = (rows: readonly Row[]): Row[] => rows.flatMap(row => [row, ...Array.isArray(row.config) ? flat(row.config) : []])
@@ -27,8 +22,8 @@ const flat = (rows: readonly Row[]): Row[] => rows.flatMap(row => [row, ...Array
 const presetOf = (rows: readonly Row[], id: string) => rows.map(row => row.config as { id?: string; order?: number; plugins: Row[] })
   .find(config => config?.id === id)!
 
-it('defines the worker preset Executor Sessions run under, with a shell that moves long commands to the background', async () => {
-  const rows = await patched()
+it('defines the worker preset Executor Sessions run under, with a shell that moves long commands to the background', () => {
+  const rows = patched()
   expect(rows.map(row => row.id)).toEqual(['dsh-superagent', 'dsh-superagent-github', 'dsh-superagent-feishu', 'dsh-superagent-worker-preset',
     'dsh-superagent-router-preset', 'dsh-superagent-planner-preset', 'dsh-superagent-inspection-preset', 'dsh-superagent-lookup-preset'])
   const preset = presetOf(rows, WORKER_PRESET)
@@ -52,8 +47,8 @@ it('defines the worker preset Executor Sessions run under, with a shell that mov
     '@deepseek-ai/dsh-tool-workflow', '@deepseek-ai/dsh-workflow-ptc']) expect(names).not.toContain(name)
 })
 
-it('defines a read-only router preset with inspection tools but no shell, jobs or writes', async () => {
-  const rows = await patched()
+it('defines a read-only router preset with inspection tools but no shell, jobs or writes', () => {
+  const rows = patched()
   const router = presetOf(rows, ROUTER_PRESET)
   expect(router.order).toBe(91)
   const plugins = flat(router.plugins)
@@ -76,8 +71,8 @@ it('defines a read-only router preset with inspection tools but no shell, jobs o
   }
 })
 
-it('keeps the planner able to research but unable to run commands or edit files', async () => {
-  const planner = presetOf(await patched(), PLANNER_PRESET)
+it('keeps the planner able to research but unable to run commands or edit files', () => {
+  const planner = presetOf(patched(), PLANNER_PRESET)
   expect(planner.order).toBe(92)
   const plugins = flat(planner.plugins)
   const named = (name: string) => plugins.filter(row => row.name === name).map(row => row.config)
@@ -87,6 +82,6 @@ it('keeps the planner able to research but unable to run commands or edit files'
     '@deepseek-ai/dsh-tool-jobs', '@deepseek-ai/dsh-tool-subagent', '@deepseek-ai/dsh-tool-ask-user']) expect(named(name)).toEqual([])
 })
 
-it.each([[INSPECTION_PRESET, 93], [LOOKUP_PRESET, 94]] as const)('gives %s no filesystem, instructions or other preset plugins', async (id, order) => {
-  expect(presetOf(await patched(), id)).toMatchObject({ id, order, plugins: [] })
+it.each([[INSPECTION_PRESET, 93], [LOOKUP_PRESET, 94]] as const)('gives %s no filesystem, instructions or other preset plugins', (id, order) => {
+  expect(presetOf(patched(), id)).toMatchObject({ id, order, plugins: [] })
 })

@@ -22,7 +22,7 @@ Read the documents through [DOCS.md](DOCS.md), which routes this module's source
 
 ## Development
 
-From the repository root, use Node.js 22.19+ (22.x) or 24+, and pnpm 11.7.0. On native Windows or Linux, run:
+From the repository root, use Node.js 24.22.3+ (24.x) or 26.13.1+, and pnpm 11.7.0. On native Windows or Linux, run:
 
 ```sh
 pnpm -C plugin install --frozen-lockfile

@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { freezeMessage, type GenerateOptions, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { randomUUID } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import { mkdirSync, realpathSync } from 'node:fs'
@@ -59,14 +60,21 @@ function sealedInput(options: GenerateOptions, text: string): boolean {
     last?.role === 'user' && plain(last, text)
 }
 
+// The protections belong to the Agent scope, which can outlive a SuperAgent remount.
+const protectedAgents = new WeakSet<Agent>()
+
 /** The meter binding survives a restart; only a live Hub invocation can wake its own fresh, sealed native root. */
 export class LightweightLookup {
   private readonly active = new Map<string, Active>()
 
   constructor(private readonly host: Host) {
     const protect = (agent: Agent) => {
-      if (!isLookupId(agent.id)) return
-      agent.ctx.tools.restrict({ allow: [] }); agent.ctx.tools.guard(() => denied); agent.ctx.tools.presentAs('native')
+      if (!isLookupId(agent.id) || protectedAgents.has(agent)) return
+      const tools = agent.ctx.tools
+      tools.restrict({ allow: [] })
+      tools.guard(() => denied)
+      tools.setRoot(new NativeToolRegistry())
+      protectedAgents.add(agent)
     }
     for (const agent of host.ctx.agents.list()) protect(agent)
     host.ctx.on('agent/created', ({ agent }) => { protect(agent) })

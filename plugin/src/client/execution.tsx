@@ -5,7 +5,7 @@ import { LIMITS } from '../limits.ts'
 import { usePoll, type SettingsView, type SourceView, type StateView } from './api.ts'
 import { DisclosureRow, Icon, InfoTip, Input, Pill } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
-import { usePanel } from './provider.tsx'
+import { usePanel, usePanelData } from './provider.tsx'
 import { TicketLine } from './rows.tsx'
 import { ConfigHistory, Field, Fields, ModelField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { localized } from './text.ts'
@@ -74,12 +74,14 @@ function EnvironmentVariables({ groups, sources,
 }
 export function ExecutionSettings() {
   const { t } = usePanel()
+  const bound = !!usePanelData().state?.projectId
   const { blocks, environment, sources } = useSettings().settings
   // Keep raw user text (such as separators between blocked commands) in the draft and parse only on save.
   const executor = blocks.executor.value
   const saved = { ...executor, maxWorkers: String(executor.maxWorkers), blockedCommands: executor.blockedCommands.join(' ') }
   const draft = useBlockDraft('executor', saved, blocks.executor.revision,
-    value => ({ ...value, maxWorkers: numberOf(value.maxWorkers), blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean) }))
+    value => ({ ...value, ...(bound ? { directory: executor.directory, repository: executor.repository } : {}),
+      maxWorkers: numberOf(value.maxWorkers), blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean) }))
   const value = draft.value
   const edit = (next: Partial<typeof value>) => draft.edit({ ...value, ...next })
   const prepare = useRef<HTMLTextAreaElement>(null)
@@ -109,14 +111,15 @@ export function ExecutionSettings() {
         </div>
         <div className="dt-form dt-block">
           <h2 className="dt-block-title">{t('term.environment')}<InfoTip text={t('environmentIntro')} /></h2>
-          <Field label={t('executionDirectory')} hint={t('executionDirectoryHint')} note={value.directory ? undefined
-            : t('executionDirectoryDefault', { root: environment.root })}>
-            <Input className="dt-mono" value={value.directory} placeholder={t('executionDirectoryEmpty')} spellCheck={false} pattern="/.*"
-              onChange={event => edit({ directory: event.target.value })} />
+          {bound && <Hint>{t('executionPathsBound')}</Hint>}
+          <Field label={t('executionDirectory')} hint={t('executionDirectoryHint')} note={(bound ? executor.directory : value.directory)
+            ? undefined : t('executionDirectoryDefault', { root: environment.root })}>
+            <Input className="dt-mono" value={bound ? executor.directory : value.directory} placeholder={t('executionDirectoryEmpty')}
+              spellCheck={false} readOnly={bound} onChange={event => edit({ directory: event.target.value })} />
           </Field>
           {/* Optional until configured: preparation refuses an empty repository or base ref instead of falling back to an empty directory. */}
           <Field label={t('executionRepository')}>
-            <Input className="dt-mono" value={value.repository ?? ''} spellCheck={false} pattern="/.*"
+            <Input className="dt-mono" value={(bound ? executor.repository : value.repository) ?? ''} spellCheck={false} readOnly={bound}
               onChange={event => edit({ repository: event.target.value })} />
           </Field>
           <Field label={t('executionBaseRef')}>

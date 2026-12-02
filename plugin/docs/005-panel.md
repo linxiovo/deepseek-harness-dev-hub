@@ -18,6 +18,14 @@ Overview adds delivery progress: delivered and total backend and frontend nodes 
 
 A host that answers `installationUnavailable` has no project management; the panel keeps its original tabs and shows no rail.
 
+## Native conversations and Workspace
+
+**Talk to the Hub** uses the current project's native Hub. Its header shows the mounted repository and live stage, even before the first message, with shortcuts to the right-side Plan DAG and Doc Tree. The native input, model selector, permissions, `@` references and toolbars remain owned by Harness. Only related Hub and Worker rows are decorated in the original Workspace list; their hover cards use the host tooltip colors and lead to the matching Plan or node. Other projects, unrelated Sessions and Sessions outside operator access do not get project controls.
+
+The latest completed Hub turn shows current credential and quota blockers. A credential card links to the controlled provider and checks the host verifier without a secret field. Failed verification keeps that work on hold. The quota card distinguishes exhausted, incomplete and reserved usage; project/default increases require a separate versioned proposal and approval. A limit configured separately for a node is not changed by approving the project default. See `015-scoped-attention.md`, `016-run-limits.md` and `019-confirmed-settings.md`. The handoff card and manual confirmation are described in `009-handoff.md#confirmation`.
+
+Plan DAG starts in focus mode, can show the full graph or one role, and opens node evidence without changing the chat. Doc Tree starts on mainline from the Hub, or on the selected Ticket's candidate from its Worker Plan tab. It labels the source and commit, and reopens the same scope's root if navigation detects a changed commit. A missing candidate document does not fall back to mainline. Use the native right-side tabs to keep both views available.
+
 ## Three questions
 
 Opening the panel answers three questions, in this order:
@@ -56,6 +64,7 @@ For a Plan Ticket, **Plan delivery** keeps the regression package, exact release
 - **Sources:** one card per Source with its switch, fields and verified account facts. GitHub also offers receive-all switches for new Issues, pull requests, comments and default-branch CI. Polling and read limits are under Advanced.
 - **Eval:** the Policy version and rules, followed by **On each Source** and the Eval settings. Each Source tab contains its allowed list, membership sync, admission table and bot list. Sync runs at startup and on **Sync now**. The admission table distinguishes receiving scope, sender membership and whether the message addresses the agent. Eval settings select the accept mode, timeout and assessment model.
 - **Execution:** required backend and frontend models, optional general Executor and lightweight query models, concurrency, repository, base ref, worktree root, prepare command and blocked commands. Clicking an available variable inserts it into the prepare command. Model settings are project-scoped; see `012-project-runtime.md` for the save and readiness contract.
+  For a registered project, the local repository and worktree root are read-only here. The repository comes from project registration. In an unregistered installation, editable paths accept the host's absolute path format, including Windows drive paths.
 - **Prompts:** **Edit** changes team sections, built-in parts and Skills. **Full prompt** previews the text and can copy the JSON draft. **History** distinguishes active, previous, pending and stale versions. Saving requires a maintenance Ticket; see [Prompt versions](004-prompts.md#versions). Ticket details show the bound revision under **Identifiers**.
 
   An upgrade that changes an overridden default marks it **Default updated** (默认内容已更新). The panel compares the old and new defaults above the team's text. If the old default was not recorded, it compares the team's text with the new default instead. Choose **Keep my text** or **Use the new default**. Overrides for removed parts are listed below the tab bar and dropped on the next save.

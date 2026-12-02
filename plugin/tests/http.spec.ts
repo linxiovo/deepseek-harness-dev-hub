@@ -16,7 +16,7 @@ import { SettingsSchema } from '../src/policy.ts'
 import { SetupError } from '../src/setup.ts'
 import { UserError, type Ticket } from '../src/core/index.ts'
 
-type Handler = (req: unknown, res: unknown) => Promise<void>
+type Handler = (req: unknown, res: unknown, peer?: { principal: { kind: string } }) => Promise<void>
 type Headers = Record<string, string | undefined>
 /** Minimal ServerResponse-shaped stream for the management router's JSON and binary outputs. */
 class TestResponse extends PassThrough {
@@ -33,7 +33,7 @@ function serve(runtime: Partial<Record<keyof HttpHost, unknown>>, host = '127.0.
   let handler: Handler = async () => {}
   const ctx = { webServer: { host, port: 3082, register: (route: { handler: Handler }) => { handler = route.handler; return () => {} } } }
   registerHttp(ctx as never, { ready: Promise.resolve(), ...runtime } as unknown as HttpHost)
-  return async (method: string, path: string, body?: unknown, headers: Headers = {}, beforeBody?: () => Promise<void>) => {
+  return async (method: string, path: string, body?: unknown, headers: Headers = {}, beforeBody?: () => Promise<void>, principal?: string) => {
     let status = 0, responseHeaders: Record<string, unknown> = {}
     const output: Buffer[] = []
     const response = new TestResponse((code, fields) => { status = code; responseHeaders = fields })
@@ -47,7 +47,7 @@ function serve(runtime: Partial<Record<keyof HttpHost, unknown>>, host = '127.0.
       yield* chunks
     } }
     const complete = finished(response)
-    await handler(req, response)
+    await handler(req, response, principal ? { principal: { kind: principal } } : undefined)
     await complete
     const bytes = Buffer.concat(output), text = bytes.toString('utf8')
     let result: unknown
@@ -55,6 +55,14 @@ function serve(runtime: Partial<Record<keyof HttpHost, unknown>>, host = '127.0.
     return { status, body: result, ...(responseHeaders['content-disposition'] ? { headers: responseHeaders } : {}) }
   }
 }
+
+it('keeps local management usable but rejects an authenticated session-only peer', async () => {
+  const call = serve({ installation: bindingInstallation() })
+  expect(await call('GET', 'runtime')).toMatchObject({ status: 200, body: { projectId: alpha.id } })
+  const browser = { 'sec-fetch-site': 'same-origin' }
+  expect(await call('GET', 'runtime', undefined, browser, undefined, 'owner')).toMatchObject({ status: 200 })
+  expect(await call('GET', 'project/conversation', undefined, { ...browser, ...projectHeader(alpha.id) }, undefined, 'viewer')).toMatchObject({ status: 403 })
+})
 
 const confirmation = (id: string, status: 'pending' | 'approved' = 'pending') => ({
   id, projectId: alpha.id, repository: alpha.repository, object: 'projectTokens' as const, revision: 4, currentValue: 100, proposedValue: 200,

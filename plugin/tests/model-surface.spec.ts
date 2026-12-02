@@ -419,6 +419,12 @@ it('collects both roles\' tools, prompts, skills and inputs', () => {
   expect(sessions.refusal).not.toBe('')
 })
 
+it('advertises Hub function arguments as a root object without flattening action variants', () => {
+  const tools = toolsOf('orchestrator')
+  expect(tools.get('orchestrator_plan_control')?.parameters).toMatchObject({ type: 'object', anyOf: expect.any(Array) })
+  expect(tools.get('orchestrator_plan_requirements')?.parameters).toMatchObject({ type: 'object', oneOf: expect.any(Array) })
+})
+
 it('names only registered tools, schema options, environment variables and glossary words, with the enforced word limits', () => {
   const found = failures(), known = new Map(KNOWN_FAILURES.map(([owner, failure]) => [failure, owner]))
   const drift = [...found].filter(([failure]) => !known.has(failure)).map(([failure, owner]) => `${owner}: ${failure}`)

@@ -33,6 +33,7 @@ import { evalsHealth } from './views/overview.ts'
 import { TextCache } from './cache.ts'
 import { Effects, Later, Park } from './effects.ts'
 import { Handoffs } from './handoffs.ts'
+import { registerHandoffCard } from './handoff-card.ts'
 import { TopicBinding } from './topic-binding.ts'
 import { SettingsConfirmations } from './settings-confirmations.ts'
 import { Installation, projectDatabase, projectHubId } from './installation.ts'
@@ -54,6 +55,7 @@ import { MainlineQueue, mainlineIntent } from './mainline-queue.ts'
 import { advanceMainline, precedes, prepareMainline, readMainline, readPlanIntegrationTarget, verifyDeliveryOnTarget } from '../executor/mainline-git.ts'
 import { Prompts, promptByteLimit, PromptConflict } from './prompts.ts'
 import { registerHttp, type HttpHost } from './http.ts'
+import { projectConversation } from './views/conversation.ts'
 import { projectNavigationLink, ticketNavigationLink } from '../navigation.ts'
 import type { LinkTarget } from './views/records.ts'
 import { candidateCard, repliedTo, sourceLink, type LinkHost } from './links.ts'
@@ -659,6 +661,11 @@ export class Runtime extends Service implements SourceHost {
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(), assertNewWork: () => installation.assertNewWork(), verifyProjectBinding,
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
+      if (project) ctx.inject(['actionCards'], child => child.effect(() => registerHandoffCard(child.actionCards, {
+        store, handoffs, projectId: project.id, verifyProjectBinding: async () => { await verifyProjectBinding() },
+        currentHub: id => !this.closing() && installation.runtime().projectId === project.id && !installation.transitioning()
+          && authority.readySessionId() === id && sessions.isPublishedHub(id),
+      }), 'dsh-superagent: native Handoff approval'))
       this.ready = this.initialize().then(() => { installation.finishStartup() })
     } catch (error) {
       // Release the database and state lock if initialization fails so an in-process restart can reacquire them.
@@ -926,6 +933,12 @@ export class Runtime extends Service implements SourceHost {
       topicBinding: this.topicBinding, settingsConfirmations: this.settingsConfirmations, verifyTopicBinding: () => this.verifyTopicBinding(),
       get ready() { return runtime.ready }, assertNewWork: () => installation.assertNewWork(), rotateHub: () => runtime.rotateHub(),
       hubConversation: id => runtime.hubConversation(id),
+      projectConversation: () => {
+        const mount = installation.runtime(), project = installation.project
+        if (!project || project.id !== mount.projectId) return undefined
+        return projectConversation({ store, plans: this.plans, handoffs: this.handoffs,
+          planIntegration: this.planIntegration, attention: this.attention, stagnation: this.stagnation, runLimits: this.runLimits }, project, mount, this.masterId)
+      },
       ownsSession: id => this.ownsSession(id),
       get deployment() { return setup.deployment },
       get setupProblem() { return runtime.setupProblem }, get feishuProblem() { return setup.feishuProblem },

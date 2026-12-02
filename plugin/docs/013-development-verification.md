@@ -122,7 +122,7 @@ Use the Web profile from [deployment](006-deployment.md), isolated from normal S
 
 ### Export the recorded Worker evidence (offline)
 
-Use the Session header's **Download session log** action in the authorized Harness Web profile, selecting the exact Worker Session for the Ticket. In the deployment-pinned Web host **0.2.1-rc.3**, [`@deepseek-ai/dsh-session-log-export`](https://www.npmjs.com/package/@deepseek-ai/dsh-session-log-export/v/0.2.1-rc.3) produces a ZIP with a canonical root `session.v4.jsonl`: one Session header followed by ordered durable events. `/export` in that Session also starts the browser download. Extract **only the root** `session.v4.jsonl` into a private disposable directory, not a descendant log or a Markdown transcript. The raw archive and JSONL can contain unrelated history, attachments, and sensitive data; do not share or commit them.
+Use the Session header's **Download session log** action in the authorized Harness Web profile, selecting the exact Worker Session for the Ticket. The exporter accepts a ZIP's canonical root `session.v4.jsonl`: one Session header followed by ordered durable events. `/export` is the browser download shortcut when the host provides it. Extract **only the root** `session.v4.jsonl` into a private disposable directory, not a descendant log or a Markdown transcript. The raw archive and JSONL can contain unrelated history, attachments, and sensitive data; do not share or commit them.
 
 ```sh
 # From plugin/; substitute the recorded Ticket ID, base, candidate and JSONL file.

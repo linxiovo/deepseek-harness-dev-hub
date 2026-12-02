@@ -1,5 +1,5 @@
 /** Lifecycle, prompt/tool/skill decoration, message delivery, and budget retry tracking for managed DSH Sessions. */
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { freezeMessage, LlmError, type MessageId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeParentOf } from '@deepseek-ai/dsh-scope'
@@ -206,7 +206,7 @@ function workerGateFor(root: Context): WorkerGate {
       const initiator = root.get('agents')?.currentInitiator()
       if ((request.sessionId && ticketOfSession(request.sessionId) !== undefined) ||
         (initiator && ticketOfSession(initiator.id) !== undefined)) {
-        throw new LlmError('Worker Session has no ready model and writer in the current mount', RUN_LIMIT_REFUSAL)
+        throw LlmError.fromFailure({ message: 'Worker Session has no ready model and writer in the current mount', code: RUN_LIMIT_REFUSAL })
       }
     }
     return next()
@@ -254,7 +254,7 @@ function workerGateFor(root: Context): WorkerGate {
   }
   /** Own the permanent dispatch fence at profile scope; a Cordis remount disposes child listeners concurrently. */
   installWorkerGate(): void {
-    const profile = workerGateFor(this.ctx.root)
+    const profile = workerGateFor(this.ctx[Context.root])
     const allows = (agent: Agent, ticketId: string) => !this.host.closing() && this.readyWorkerModels.has(agent)
       && this.ctx.agents.get(agent.id) === agent && this.host.workerAuthorized(ticketId, agent.id)
     profile.allows = allows
@@ -1055,7 +1055,8 @@ function workerGateFor(root: Context): WorkerGate {
   /** Returns a tool registrar for `agent` that renders tool output as JSON text and attaches `output.image` as an image when present. */
   private registerTool(agent: Agent, binding: SessionBinding): RegisterTool {
     return (name, description, schema, execute) => {
-      binding.disposers.push(agent.ctx.tools.register({ name, description, parameters: z.toJSONSchema(schema),
+      // Function tools take named arguments; Zod omits the outer type for unions of objects.
+      binding.disposers.push(agent.ctx.tools.register({ name, description, parameters: { type: 'object', ...z.toJSONSchema(schema) },
         output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => {
           const text = { type: 'text' as const, text: JSON.stringify(value) }
           const image = value && typeof value === 'object' && 'image' in value ? (value as { image: never }).image : undefined
@@ -1275,9 +1276,11 @@ function workerGateFor(root: Context): WorkerGate {
         nativeParents &&= session.header.origin === 'subagent' && nativeDescriptor(session.snapshotEvents(), session.inheritedEventCount)
         parent = session.header.parentSession
       } else {
-        const inspection = await this.ctx.sessionController.inspect(parent, this.host.lifetime)
-        nativeParents &&= inspection.meta?.origin === 'subagent' && nativeDescriptor(inspection.events, inspection.inheritedEventCount)
-        parent = inspection.meta?.parentSession
+        const options = { signal: this.host.lifetime }
+        await using log = await this.ctx.sessionPersistence.open(parent, 'read', options)
+        nativeParents &&= log.header.origin === 'subagent'
+          && nativeDescriptor((await log.read(log.inheritedEventCount, undefined, options)).events, log.inheritedEventCount)
+        parent = log.header.parentSession
       }
     }
     return undefined

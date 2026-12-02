@@ -1,4 +1,6 @@
 /** Session tool registration, role-scoped resource reads, and routing/settings tool contracts. */
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -1155,11 +1157,33 @@ it('reads a ticket with the ids it is tied to, its reports by assignment, and it
   expect(await read(`ticket/${ticket.id}/input/text:long`)).toMatchObject({ text: page.text })
   expect(await read(`ticket/${ticket.id}/inputs`, { offset: 20 })).toMatchObject({ items: expect.objectContaining({ length: 4 }), next_offset: null })
   expect(await read(details.assignments.items[0]!.report.read)).toMatchObject({ text: report(7).summary.slice(0, 4000) })
-  vi.mocked(h.controller.inspect).mockResolvedValueOnce({ events: [{ type: 'assistant/message', data: { message: { role: 'assistant',
-    content: [{ type: 'text', text: `I fixed the margin. ${'Details. '.repeat(20)}` }] } } }] } as never)
-  const transcript = JSON.parse((await read(`ticket/${ticket.id}/transcript`) as { text: string }).text) as { preview: string; read: string }
-  expect(transcript).toMatchObject({ preview: expect.stringMatching(/^I fixed the margin\./), read: `ticket/${ticket.id}/message/0` })
+})
+
+it('reads the stored Worker transcript and follows the preview to its exact message', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot Fix the display label'))
+  const reply = `I fixed the margin. ${'Details. '.repeat(20)}`
+  await using log = await h.ctx.sessionPersistence.open(SessionId(sessionId), 'read')
+  const index = (await log.read()).events.length
+  h.record(sessionId, [{ type: 'assistant/message', data: { turn: 1, step: 1, stream: [],
+    usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 }, message: { role: 'assistant',
+      source: { kind: 'model', provider: 'fixture', model: 'fixture-model' }, content: [{ type: 'text', text: reply }] } } }])
+  const pageText = (await read(`ticket/${ticket.id}/transcript`) as { text: string }).text
+  const transcript = JSON.parse(pageText.split('\n')[0]!) as { preview: string; read: string }
+  expect(transcript).toMatchObject({ preview: expect.stringMatching(/^I fixed the margin\./), read: `ticket/${ticket.id}/message/${index}` })
+  const entry = (await read(transcript.read) as { text: string }).text
+  expect(JSON.parse(entry)).toMatchObject({ type: 'assistant/message', message: { content: [{ type: 'text', text: reply }] } })
   expect(transcript.preview.length).toBeLessThanOrEqual(80)
+})
+
+it('does not substitute another Session when the stored Worker transcript is missing', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot Fix the display label'))
+  h.sendUserMessage(h.runtime.masterId, 'Unrelated Hub conversation')
+  h.hooks.openingLog = id => {
+    if (id === sessionId) throw new SessionPersistenceNotFoundError(SessionId(sessionId))
+    return undefined
+  }
+  await expect(read(`ticket/${ticket.id}/transcript`)).rejects.toBeInstanceOf(SessionPersistenceNotFoundError)
+  await expect(read(`ticket/${ticket.id}/message/0`)).rejects.toBeInstanceOf(SessionPersistenceNotFoundError)
 })
 
 it('reads a trigger once with the message it replies to and the messages around it on its thread, without the CI runs', async () => {

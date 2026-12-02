@@ -1,6 +1,7 @@
 /** The complete model surface for one sealed inspection: paged Git reads and one evidenced conclusion. */
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolOutputDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { z } from 'zod'
 import type { InspectionPage } from '../../executor/inspection-git.ts'
 import type { InspectionFindingInput, InspectionTask } from '../idle-inspection.ts'
@@ -34,7 +35,7 @@ export function registerInspection(agent: Agent, host: InspectionHost, current: 
     requireNativeCall(agent, inspectionRequest(current()), name, args, exec)
   }
   const prompt = agent.ctx.systemPrompt
-  disposers.push(agent.ctx.tools.presentAs('native'))
+  disposers.push(agent.ctx.tools.setRoot(new NativeToolRegistry()))
   // A complete section does not suppress runtime user messages. Shadow the mandatory cwd fact as well as optional contexts.
   disposers.push(prompt.section({ name: 'dsh-superagent-inspection', order: 9999, complete: true, interpolate: false, text: systemPrompt }))
   disposers.push(prompt.context({ name: 'working-directory:current', order: 0, text: '' }))

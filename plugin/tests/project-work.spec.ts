@@ -278,8 +278,12 @@ it('keeps confirmed handoffs, specifications and Plan DAGs isolated across manag
   try {
     const read = (project: ProjectView, resource: string) => host.runTool(project.hubSessionId, 'orchestrator_read', { resource })
     const readWork = async (project: ProjectView, id: string) => Promise.all(['handoff', 'spec', 'plan'].map(kind => read(project, `${kind}/${id}`)))
+    const conversation = (project: ProjectView) => host.api('GET', 'project/conversation', undefined, project.id)
+    expect(await conversation(first)).toMatchObject({ status: 200, body: { repository: first.repository,
+      hubSessionId: first.hubSessionId, stage: 'alignment', planId: null, workers: [] } })
     const a = await publishSpec(host, runtime, first, 'saved products')
     await host.runTool(a.splitter, 'orchestrator_plan_register', a.registration)
+    expect(await conversation(first)).toMatchObject({ status: 200, body: { stage: 'execution', planId: a.id } })
     const savedA = await readWork(first, a.id)
     expect(savedA[0]).toMatchObject({ project: { id: first.id }, confirmedBy: { sessionId: first.hubSessionId } })
     expect(savedA[2]).toMatchObject({ status: 'registered', nodes: [
@@ -295,6 +299,9 @@ it('keeps confirmed handoffs, specifications and Plan DAGs isolated across manag
     await select(second)
     const runtimeB = await mount()
     expect(runtimeB.masterId).toBe(second.hubSessionId)
+    expect(await conversation(first)).toMatchObject({ status: 409, body: { code: 'staleProject' } })
+    expect(await conversation(second)).toMatchObject({ status: 200, body: { repository: second.repository,
+      hubSessionId: second.hubSessionId, stage: 'alignment', planId: null, workers: [] } })
     for (const kind of ['handoff', 'spec', 'plan']) await expect(read(second, `${kind}/${a.id}`)).rejects.toThrow(/unknown/i)
     expect(vi.mocked(oldPlanner.agent.ctx.tools.guard)).toHaveBeenCalledTimes(1)
     expect(oldPrompt).not.toHaveBeenCalled()
